@@ -19,6 +19,15 @@ Gradle.
 The adapter crates own only their FFI annotations, ownership conventions,
 generated code, public DTO conversion, and error mapping.
 
+`Group::save_state` persists one complete group checkpoint in a provider
+transaction. All public state, receiver secrets and configuration rows commit
+together before the call succeeds. A failed statement rolls back earlier rows;
+an indeterminate commit makes the provider unavailable through the existing
+transaction guard. SQLite durability settings remain unchanged. Applications
+must still persist their recovery proof before saving the receiver ratchet and
+publish decoded data only after their required durable boundaries succeed.
+This transaction covers one group checkpoint, rather than multiple messages.
+
 Run its contract tests with:
 
 ```bash

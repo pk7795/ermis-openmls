@@ -108,6 +108,11 @@ dictionary ExternalJoinResult {
     bytes commit;
 };
 
+dictionary ApplicationSendArtifact {
+    bytes ciphertext;
+    u64 epoch;
+};
+
 interface Provider {
     constructor();
 
@@ -169,6 +174,15 @@ interface Identity {
 
     [Throws=MlsError]
     sequence<bytes>? recover_key_package_upload(Provider provider, string operation_id, string scope);
+
+    [Throws=MlsError]
+    ApplicationSendArtifact prepare_application_send(Provider provider, string operation_id, string scope, string expected_provider_id, bytes group_id, bytes plaintext, bytes aad);
+
+    [Throws=MlsError]
+    ApplicationSendArtifact? recover_application_send(Provider provider, string operation_id, string scope);
+
+    [Throws=MlsError]
+    void retire_application_send(Provider provider, string operation_id, string scope, bytes ciphertext_hash);
 };
 
 interface KeyPackage {

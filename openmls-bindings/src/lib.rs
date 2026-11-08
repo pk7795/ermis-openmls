@@ -19,6 +19,7 @@ pub mod errors;
 pub mod group;
 pub mod identity;
 mod key_package_upload;
+mod application_send;
 pub mod provider;
 mod storage;
 pub mod types;

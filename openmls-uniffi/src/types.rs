@@ -4,6 +4,16 @@ use std::sync::Arc;
 
 use crate::{errors::MlsError, group::Group};
 
+pub struct ApplicationSendArtifact {
+    pub ciphertext: Vec<u8>,
+    pub epoch: u64,
+}
+impl From<openmls_bindings_core::ApplicationSendArtifact> for ApplicationSendArtifact {
+    fn from(value: openmls_bindings_core::ApplicationSendArtifact) -> Self {
+        Self { ciphertext: value.ciphertext, epoch: value.epoch }
+    }
+}
+
 pub struct RatchetTree {
     pub(crate) inner: openmls_bindings_core::RatchetTree,
 }

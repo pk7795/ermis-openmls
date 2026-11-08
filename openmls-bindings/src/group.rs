@@ -131,10 +131,15 @@ impl Group {
     pub fn save_state(&self, provider: &Provider) -> crate::MlsResult<()> {
         let group = self.lock_group();
         let prov_guard = provider.lock()?;
-        group
-            .store(prov_guard.storage())
-            .map_err(|_| MlsError::StorageError)?;
-        Ok(())
+        // One receiver checkpoint spans public state and several secret/config
+        // rows. Commit them together: statement autocommits both expose partial
+        // checkpoints on failure and fsync every row during offline catch-up.
+        // Keep the provider's existing durability and indeterminate-commit fence.
+        prov_guard.transaction(|persistent| {
+            group
+                .store(persistent.storage())
+                .map_err(|_| MlsError::StorageError)
+        })
     }
 
     /// Delete this group's persisted OpenMLS state from the Provider storage.

@@ -91,6 +91,24 @@ impl Identity {
         self.inner.to_bytes().map_err(MlsError::from_core)
     }
 
+    pub fn prepare_application_send(&self, provider: Arc<Provider>, operation_id: String, scope: String,
+        expected_provider_id: String, group_id: Vec<u8>, plaintext: Vec<u8>, aad: Vec<u8>)
+        -> Result<crate::types::ApplicationSendArtifact, MlsError> {
+        self.inner.prepare_application_send(provider.core(),operation_id,scope,expected_provider_id,group_id,plaintext,aad)
+            .map(Into::into).map_err(MlsError::from_core)
+    }
+
+    pub fn recover_application_send(&self, provider: Arc<Provider>, operation_id: String, scope: String)
+        -> Result<Option<crate::types::ApplicationSendArtifact>, MlsError> {
+        self.inner.recover_application_send(provider.core(),operation_id,scope)
+            .map(|value|value.map(Into::into)).map_err(MlsError::from_core)
+    }
+
+    pub fn retire_application_send(&self, provider: Arc<Provider>, operation_id: String, scope: String, ciphertext_hash: Vec<u8>)
+        -> Result<(),MlsError> {
+        self.inner.retire_application_send(provider.core(),operation_id,scope,ciphertext_hash).map_err(MlsError::from_core)
+    }
+
     pub fn from_bytes(provider: Arc<Provider>, data: Vec<u8>) -> Result<Self, MlsError> {
         Ok(Self {
             inner: openmls_bindings_core::Identity::from_bytes(provider.core(), data)

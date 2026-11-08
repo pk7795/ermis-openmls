@@ -122,3 +122,9 @@ impl ExternalJoinResult {
         self.commit.clone()
     }
 }
+/// Immutable bytes committed atomically with the sender ratchet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplicationSendArtifact {
+    pub ciphertext: Vec<u8>,
+    pub epoch: u64,
+}
