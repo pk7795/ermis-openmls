@@ -101,7 +101,7 @@ fn deferred_application_message_can_be_reprocessed_until_group_state_is_saved(
 }
 
 #[test]
-fn corrupted_application_message_remains_invalid() -> Result<(), Box<dyn Error>> {
+fn corrupted_application_message_maps_to_aead_decryption_error() -> Result<(), Box<dyn Error>> {
     let (alice_provider, alice, alice_group, bob_provider, bob_group) =
         create_group_pair("team:corrupted-message")?;
     let mut ciphertext =
@@ -118,6 +118,103 @@ fn corrupted_application_message_remains_invalid() -> Result<(), Box<dyn Error>>
         Err(error) => error,
     };
 
-    assert!(matches!(process_error, MlsError::InvalidMessage));
+    assert!(matches!(process_error, MlsError::AeadDecryptionError));
+    Ok(())
+}
+
+#[test]
+fn out_of_order_tolerance_128_and_too_distant_in_the_past_structured_error(
+) -> Result<(), Box<dyn Error>> {
+    let (alice_provider, alice, alice_group, bob_provider, bob_group) =
+        create_group_pair("team:ooo-128")?;
+
+    let mut ciphertexts = Vec::with_capacity(140);
+    for idx in 0..140 {
+        ciphertexts.push(alice_group.create_message(
+            alice_provider.clone(),
+            alice.clone(),
+            format!("msg-{idx}").into_bytes(),
+        )?);
+    }
+
+    // Decrypt generation 120 first; generation 0 is 120 behind (<= 128) so it must still decrypt!
+    let p120 = bob_group.process_message(bob_provider.clone(), ciphertexts[120].clone())?;
+    assert_eq!(p120.content.as_deref(), Some(b"msg-120".as_slice()));
+    let p0 = bob_group.process_message(bob_provider.clone(), ciphertexts[0].clone())?;
+    assert_eq!(p0.content.as_deref(), Some(b"msg-0".as_slice()));
+
+    // Now decrypt generation 139; generation 1 is 138 behind (> 128) so it must return TooDistantInThePast!
+    let p139 = bob_group.process_message(bob_provider.clone(), ciphertexts[139].clone())?;
+    assert_eq!(p139.content.as_deref(), Some(b"msg-139".as_slice()));
+    let err = match bob_group.process_message(bob_provider, ciphertexts[1].clone()) {
+        Ok(_) => return Err(io::Error::other("generation 1 unexpectedly decrypted beyond tolerance 128").into()),
+        Err(e) => e,
+    };
+    assert!(
+        matches!(err, MlsError::TooDistantInThePast),
+        "expected TooDistantInThePast, got {err:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn max_past_epochs_16_and_structured_epoch_and_own_message_errors() -> Result<(), Box<dyn Error>> {
+    let (alice_provider, alice, alice_group, bob_provider, bob_group) =
+        create_group_pair("team:past-epochs-16")?;
+
+    let early_msg =
+        alice_group.create_message(alice_provider.clone(), alice.clone(), b"epoch-1-msg".to_vec())?;
+
+    // Own-message decrypt maps cleanly to CannotDecryptOwnMessage
+    let own_err = match alice_group.process_message(alice_provider.clone(), early_msg.clone()) {
+        Ok(_) => return Err(io::Error::other("sender unexpectedly decrypted own message").into()),
+        Err(e) => e,
+    };
+    assert!(
+        matches!(own_err, MlsError::CannotDecryptOwnMessage),
+        "expected CannotDecryptOwnMessage, got {own_err:?}"
+    );
+
+    // Advance 12 epochs (<= 16): Bob must still decrypt epoch-1 message
+    for _ in 0..12 {
+        let upd = alice_group.self_update(alice_provider.clone(), alice.clone())?;
+        alice_group.merge_pending_commit(alice_provider.clone())?;
+        bob_group.process_message(bob_provider.clone(), upd.commit)?;
+    }
+    let late_ok = bob_group.process_message(bob_provider.clone(), early_msg)?;
+    assert_eq!(late_ok.content.as_deref(), Some(b"epoch-1-msg".as_slice()));
+
+    // Create an epoch-13 message, then advance 17 more epochs (> 16) -> NoPastEpochData
+    let ep13_msg =
+        alice_group.create_message(alice_provider.clone(), alice.clone(), b"epoch-13-msg".to_vec())?;
+    for _ in 0..17 {
+        let upd = alice_group.self_update(alice_provider.clone(), alice.clone())?;
+        alice_group.merge_pending_commit(alice_provider.clone())?;
+        bob_group.process_message(bob_provider.clone(), upd.commit)?;
+    }
+    let past_err = match bob_group.process_message(bob_provider.clone(), ep13_msg) {
+        Ok(_) => return Err(io::Error::other("message 17 epochs old unexpectedly decrypted").into()),
+        Err(e) => e,
+    };
+    assert!(
+        matches!(past_err, MlsError::NoPastEpochData),
+        "expected NoPastEpochData, got {past_err:?}"
+    );
+
+    // Future-epoch message on Bob (before Bob merges Alice's next commit) -> WrongEpoch
+    let future_commit = alice_group.self_update(alice_provider.clone(), alice.clone())?;
+    alice_group.merge_pending_commit(alice_provider.clone())?;
+    let future_msg =
+        alice_group.create_message(alice_provider, alice, b"future-epoch-msg".to_vec())?;
+    let wrong_epoch_err = match bob_group.process_message(bob_provider.clone(), future_msg) {
+        Ok(_) => return Err(io::Error::other("future epoch message unexpectedly decrypted").into()),
+        Err(e) => e,
+    };
+    assert!(
+        matches!(wrong_epoch_err, MlsError::WrongEpoch),
+        "expected WrongEpoch, got {wrong_epoch_err:?}"
+    );
+    // Cleanly suppress unused warning
+    let _ = future_commit;
     Ok(())
 }

@@ -350,17 +350,25 @@ impl Group {
     ) -> Result<ProcessedMessage, JsError> {
         let input = MlsMessageIn::tls_deserialize_exact(msg)
             .map_err(|_| JsError::new("Invalid application message encoding"))?;
-        let result = match input.extract() {
-            MlsMessageBodyIn::PrivateMessage(message) => self
-                .mls_group
-                .process_message_deferred(provider.as_ref(), message),
+        let group_epoch = self.mls_group.epoch().as_u64();
+        let (msg_epoch, result) = match input.extract() {
+            MlsMessageBodyIn::PrivateMessage(message) => {
+                let proto = openmls::framing::ProtocolMessage::from(message);
+                let ep = proto.epoch().as_u64();
+                (
+                    Some(ep),
+                    self.mls_group
+                        .process_message_deferred(provider.as_ref(), proto),
+                )
+            }
             _ => return Err(JsError::new("Expected a private application message")),
         };
         let processed = match result {
             Ok(message) => message,
             Err(error) => {
+                let mapped = map_process_error_with_epochs(error, Some(group_epoch), msg_epoch);
                 self.restore_durable_group_after_historical_failure(provider)?;
-                return Err(JsError::new(&error.to_string()));
+                return Err(JsError::new(&mapped.to_string()));
             }
         };
         let aad = processed.aad().to_vec();
@@ -508,15 +516,18 @@ impl Group {
                 result.map_err(map_process_error)?
             }
             MlsMessageBodyIn::PrivateMessage(msg) => {
+                let proto = openmls::framing::ProtocolMessage::from(msg);
+                let msg_epoch = proto.epoch().as_u64();
+                let group_epoch = self.mls_group.epoch().as_u64();
                 let result = match server_accepted_at_seconds {
                     Some(accepted_at) if defer_secret_persistence => self
                         .mls_group
-                        .process_message_deferred_at(provider.as_ref(), msg, accepted_at),
+                        .process_message_deferred_at(provider.as_ref(), proto, accepted_at),
                     Some(accepted_at) => {
                         self.mls_group
-                            .process_message_at(provider.as_ref(), msg, accepted_at)
+                            .process_message_at(provider.as_ref(), proto, accepted_at)
                     }
-                    None => self.mls_group.process_message(provider.as_ref(), msg),
+                    None => self.mls_group.process_message(provider.as_ref(), proto),
                 };
                 if result.is_err() && server_accepted_at_seconds.is_some() {
                     self.restore_durable_group_after_historical_failure(provider)
@@ -524,7 +535,7 @@ impl Group {
                             MlsError::new(MlsErrorCode::StorageError, "Durable group reload failed")
                         })?;
                 }
-                result.map_err(map_process_error)?
+                result.map_err(|err| map_process_error_with_epochs(err, Some(group_epoch), Some(msg_epoch)))?
             }
             MlsMessageBodyIn::Welcome(_) => {
                 return Err(MlsError::new(
@@ -636,14 +647,65 @@ impl Group {
     }
 }
 
+const LIVE_GROUP_MAX_PAST_EPOCHS: u64 = 16;
+
 fn map_process_error<E>(error: openmls::prelude::ProcessMessageError<E>) -> MlsError {
+    map_process_error_with_epochs(error, None, None)
+}
+
+fn map_process_error_with_epochs<E>(
+    error: openmls::prelude::ProcessMessageError<E>,
+    group_epoch: Option<u64>,
+    msg_epoch: Option<u64>,
+) -> MlsError {
+    use openmls::framing::errors::{MessageDecryptionError, SecretTreeError};
     use openmls::prelude::{ProcessMessageError, ValidationError};
-    let code = match error {
-        ProcessMessageError::StorageError(_) => MlsErrorCode::StorageError,
-        ProcessMessageError::ValidationError(ValidationError::WrongEpoch) => {
-            MlsErrorCode::EpochConflict
+    let (code, detail) = match error {
+        ProcessMessageError::StorageError(_) => (MlsErrorCode::StorageError, "Storage operation failed"),
+        ProcessMessageError::ValidationError(ValidationError::WrongEpoch) => (
+            MlsErrorCode::WrongEpoch,
+            "Message epoch differs from the group's epoch.",
+        ),
+        ProcessMessageError::ValidationError(ValidationError::NoPastEpochData) => (
+            MlsErrorCode::NoPastEpochData,
+            "The message is from an epoch too far in the past.",
+        ),
+        ProcessMessageError::ValidationError(ValidationError::CannotDecryptOwnMessage) => (
+            MlsErrorCode::CannotDecryptOwnMessage,
+            "Cannot decrypt own messages.",
+        ),
+        ProcessMessageError::ValidationError(ValidationError::UnableToDecrypt(dec_error)) => {
+            match dec_error {
+                MessageDecryptionError::SecretTreeError(SecretTreeError::SecretReuseError) => (
+                    MlsErrorCode::MessageAlreadyConsumed,
+                    "The requested secret was deleted to preserve forward secrecy.",
+                ),
+                MessageDecryptionError::SecretTreeError(SecretTreeError::TooDistantInThePast) => {
+                    if let (Some(g_ep), Some(m_ep)) = (group_epoch, msg_epoch) {
+                        if g_ep.saturating_sub(m_ep) > LIVE_GROUP_MAX_PAST_EPOCHS {
+                            return MlsError::new(
+                                MlsErrorCode::NoPastEpochData,
+                                "The message is from an epoch too far in the past.",
+                            );
+                        }
+                    }
+                    (
+                        MlsErrorCode::TooDistantInThePast,
+                        "Generation is too old to be processed.",
+                    )
+                }
+                MessageDecryptionError::SecretTreeError(SecretTreeError::TooDistantInTheFuture) => (
+                    MlsErrorCode::TooDistantInTheFuture,
+                    "Generation is too far in the future to be processed.",
+                ),
+                MessageDecryptionError::AeadError => (
+                    MlsErrorCode::AeadDecryptionError,
+                    "An error occurred during AEAD decryption.",
+                ),
+                _ => (MlsErrorCode::InvalidMessage, "Protocol validation failed"),
+            }
         }
-        _ => MlsErrorCode::InvalidMessage,
+        _ => (MlsErrorCode::InvalidMessage, "Protocol validation failed"),
     };
-    MlsError::new(code, "Protocol validation failed")
+    MlsError::new(code, detail)
 }

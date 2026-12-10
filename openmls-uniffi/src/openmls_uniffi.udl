@@ -54,6 +54,12 @@ enum MlsError {
     "EpochConflict",
     "TransportUnknown",
     "AcceptanceMetadataInvalid",
+    "TooDistantInThePast",
+    "TooDistantInTheFuture",
+    "WrongEpoch",
+    "NoPastEpochData",
+    "CannotDecryptOwnMessage",
+    "AeadDecryptionError",
 };
 
 enum MessageType {

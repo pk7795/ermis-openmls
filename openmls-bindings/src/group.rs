@@ -82,8 +82,8 @@ impl Group {
             .ciphersuite(CIPHERSUITE)
             .with_group_id(GroupId::from_slice(&group_id_bytes))
             .use_ratchet_tree_extension(true)
-            .max_past_epochs(5)
-            .sender_ratchet_configuration(SenderRatchetConfiguration::new(10, 2000))
+            .max_past_epochs(16)
+            .sender_ratchet_configuration(SenderRatchetConfiguration::new(128, 2000))
             .build(
                 &*guard,
                 &founder.keypair,
@@ -179,8 +179,8 @@ impl Group {
 
         let config = MlsGroupJoinConfig::builder()
             .use_ratchet_tree_extension(true)
-            .max_past_epochs(5)
-            .sender_ratchet_configuration(SenderRatchetConfiguration::new(10, 2000))
+            .max_past_epochs(16)
+            .sender_ratchet_configuration(SenderRatchetConfiguration::new(128, 2000))
             .build();
         let ratchet_tree_in = ratchet_tree.map(|rt| rt.inner.clone());
 
@@ -617,15 +617,18 @@ impl Group {
             }
             MlsMessageBodyIn::PrivateMessage(msg) => {
                 mls_debug!("[MLS] process_message: msg_type=PrivateMessage");
+                let proto = openmls::framing::ProtocolMessage::from(msg);
+                let msg_epoch = proto.epoch().as_u64();
+                let group_epoch = group.epoch().as_u64();
                 let result = match server_accepted_at_seconds {
                     Some(accepted_at) if persist_message_secrets => {
-                        group.process_message_at(&*prov_guard, msg, accepted_at)
+                        group.process_message_at(&*prov_guard, proto, accepted_at)
                     }
                     Some(accepted_at) => {
-                        group.process_message_deferred_at(&*prov_guard, msg, accepted_at)
+                        group.process_message_deferred_at(&*prov_guard, proto, accepted_at)
                     }
-                    None if persist_message_secrets => group.process_message(&*prov_guard, msg),
-                    None => group.process_message_deferred(&*prov_guard, msg),
+                    None if persist_message_secrets => group.process_message(&*prov_guard, proto),
+                    None => group.process_message_deferred(&*prov_guard, proto),
                 };
                 if result.is_err() && server_accepted_at_seconds.is_some() {
                     let group_id = group.group_id().clone();
@@ -636,7 +639,7 @@ impl Group {
                 }
                 result.map_err(|error| {
                     mls_error!("[MLS] process_message: private message processing failed");
-                    map_process_message_error(error)
+                    map_process_message_error_with_epochs(error, Some(group_epoch), Some(msg_epoch))
                 })?
             }
             MlsMessageBodyIn::Welcome(_) => {
@@ -1355,12 +1358,46 @@ pub fn decrypt_epoch_archive_v2(
 // Error mapping
 // ============================================================================
 
+const LIVE_GROUP_MAX_PAST_EPOCHS: u64 = 16;
+
 fn map_process_message_error<StorageError>(error: ProcessMessageError<StorageError>) -> MlsError {
+    map_process_message_error_with_epochs(error, None, None)
+}
+
+fn map_process_message_error_with_epochs<StorageError>(
+    error: ProcessMessageError<StorageError>,
+    group_epoch: Option<u64>,
+    msg_epoch: Option<u64>,
+) -> MlsError {
     match error {
         ProcessMessageError::StorageError(_) => MlsError::StorageError,
-        ProcessMessageError::ValidationError(ValidationError::UnableToDecrypt(
-            MessageDecryptionError::SecretTreeError(SecretTreeError::SecretReuseError),
-        )) => MlsError::MessageAlreadyConsumed,
+        ProcessMessageError::ValidationError(ValidationError::WrongEpoch) => MlsError::WrongEpoch,
+        ProcessMessageError::ValidationError(ValidationError::NoPastEpochData) => {
+            MlsError::NoPastEpochData
+        }
+        ProcessMessageError::ValidationError(ValidationError::CannotDecryptOwnMessage) => {
+            MlsError::CannotDecryptOwnMessage
+        }
+        ProcessMessageError::ValidationError(ValidationError::UnableToDecrypt(dec_error)) => {
+            match dec_error {
+                MessageDecryptionError::SecretTreeError(SecretTreeError::SecretReuseError) => {
+                    MlsError::MessageAlreadyConsumed
+                }
+                MessageDecryptionError::SecretTreeError(SecretTreeError::TooDistantInThePast) => {
+                    if let (Some(g_ep), Some(m_ep)) = (group_epoch, msg_epoch) {
+                        if g_ep.saturating_sub(m_ep) > LIVE_GROUP_MAX_PAST_EPOCHS {
+                            return MlsError::NoPastEpochData;
+                        }
+                    }
+                    MlsError::TooDistantInThePast
+                }
+                MessageDecryptionError::SecretTreeError(SecretTreeError::TooDistantInTheFuture) => {
+                    MlsError::TooDistantInTheFuture
+                }
+                MessageDecryptionError::AeadError => MlsError::AeadDecryptionError,
+                _ => MlsError::InvalidMessage,
+            }
+        }
         _ => MlsError::InvalidMessage,
     }
 }
@@ -1406,8 +1443,8 @@ pub fn join_external_with_policy(
             .with_config(
                 MlsGroupJoinConfig::builder()
                     .use_ratchet_tree_extension(true)
-                    .max_past_epochs(5)
-                    .sender_ratchet_configuration(SenderRatchetConfiguration::new(10, 2000))
+                    .max_past_epochs(16)
+                    .sender_ratchet_configuration(SenderRatchetConfiguration::new(128, 2000))
                     .build(),
             );
         if let Some(tree) = ratchet_tree {

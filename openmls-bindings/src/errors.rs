@@ -29,6 +29,12 @@ pub enum MlsError {
     EpochConflict,
     TransportUnknown,
     AcceptanceMetadataInvalid,
+    TooDistantInThePast,
+    TooDistantInTheFuture,
+    WrongEpoch,
+    NoPastEpochData,
+    CannotDecryptOwnMessage,
+    AeadDecryptionError,
 }
 
 impl fmt::Display for MlsError {
@@ -78,6 +84,24 @@ impl fmt::Display for MlsError {
             ),
             MlsError::NoMatchingKeyPackage => {
                 write!(f, "MLS_NO_MATCHING_KEY_PACKAGE: No matching key package")
+            }
+            MlsError::TooDistantInThePast => {
+                write!(f, "MLS_TOO_DISTANT_IN_THE_PAST: Generation is too old to be processed")
+            }
+            MlsError::TooDistantInTheFuture => {
+                write!(f, "MLS_TOO_DISTANT_IN_THE_FUTURE: Generation is too far in the future to be processed")
+            }
+            MlsError::WrongEpoch => {
+                write!(f, "MLS_WRONG_EPOCH: Message epoch differs from the group's epoch")
+            }
+            MlsError::NoPastEpochData => {
+                write!(f, "MLS_NO_PAST_EPOCH_DATA: The message is from an epoch too far in the past")
+            }
+            MlsError::CannotDecryptOwnMessage => {
+                write!(f, "MLS_CANNOT_DECRYPT_OWN_MESSAGE: Cannot decrypt own messages")
+            }
+            MlsError::AeadDecryptionError => {
+                write!(f, "MLS_AEAD_DECRYPTION_ERROR: An error occurred during AEAD decryption")
             }
         }
     }

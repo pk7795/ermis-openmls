@@ -42,6 +42,13 @@ pub enum MlsErrorCode {
     EpochConflict,
     TransportUnknown,
     AcceptanceMetadataInvalid,
+    MessageAlreadyConsumed,
+    TooDistantInThePast,
+    TooDistantInTheFuture,
+    WrongEpoch,
+    NoPastEpochData,
+    CannotDecryptOwnMessage,
+    AeadDecryptionError,
 }
 
 /// Custom error type for MLS operations
@@ -101,6 +108,13 @@ impl MlsError {
             MlsErrorCode::TransportUnknown => "TransportUnknown",
             MlsErrorCode::AcceptanceMetadataInvalid => "AcceptanceMetadataInvalid",
             MlsErrorCode::NoMatchingKeyPackage => "NoMatchingKeyPackage",
+            MlsErrorCode::MessageAlreadyConsumed => "MessageAlreadyConsumed",
+            MlsErrorCode::TooDistantInThePast => "TooDistantInThePast",
+            MlsErrorCode::TooDistantInTheFuture => "TooDistantInTheFuture",
+            MlsErrorCode::WrongEpoch => "WrongEpoch",
+            MlsErrorCode::NoPastEpochData => "NoPastEpochData",
+            MlsErrorCode::CannotDecryptOwnMessage => "CannotDecryptOwnMessage",
+            MlsErrorCode::AeadDecryptionError => "AeadDecryptionError",
         }
         .to_string()
     }

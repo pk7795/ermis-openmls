@@ -91,8 +91,8 @@ impl Group {
 
         let config = MlsGroupJoinConfig::builder()
             .use_ratchet_tree_extension(true)
-            .max_past_epochs(5)
-            .sender_ratchet_configuration(SenderRatchetConfiguration::new(10, 2000))
+            .max_past_epochs(16)
+            .sender_ratchet_configuration(SenderRatchetConfiguration::new(128, 2000))
             .build();
         let ratchet_tree_in = ratchet_tree.map(|tree| tree.0);
         let policy = if allow_expired_tree_leaves {
@@ -146,13 +146,13 @@ impl Group {
             .ciphersuite(CIPHERSUITE)
             .with_group_id(GroupId::from_slice(&group_id_bytes))
             .use_ratchet_tree_extension(true)
-            // Keep decryption keys for 5 past epochs, allowing late-arriving
-            // messages sent before a key rotation to still be decrypted.
-            .max_past_epochs(5)
-            // out_of_order_tolerance=10: keep 10 past decryption keys within an epoch
-            //   (handles messages arriving out of order)
+            // Keep decryption keys for 16 past epochs, allowing late-arriving
+            // messages sent before key rotations to still be decrypted.
+            .max_past_epochs(16)
+            // out_of_order_tolerance=128: keep 128 past decryption keys within an epoch
+            //   (handles messages arriving out of order across bursts/topics)
             // maximum_forward_distance=2000: allow skipping up to 2000 dropped messages
-            .sender_ratchet_configuration(SenderRatchetConfiguration::new(10, 2000))
+            .sender_ratchet_configuration(SenderRatchetConfiguration::new(128, 2000))
             .build(
                 &provider.0,
                 &founder.keypair,
@@ -247,8 +247,8 @@ impl Group {
         // See create_with_cid for detailed explanation of these values.
         let config = MlsGroupJoinConfig::builder()
             .use_ratchet_tree_extension(true)
-            .max_past_epochs(5)
-            .sender_ratchet_configuration(SenderRatchetConfiguration::new(10, 2000))
+            .max_past_epochs(16)
+            .sender_ratchet_configuration(SenderRatchetConfiguration::new(128, 2000))
             .build();
         let ratchet_tree_in = ratchet_tree.map(|rt| rt.0);
 
@@ -352,8 +352,8 @@ impl Group {
             .with_config(
                 MlsGroupJoinConfig::builder()
                     .use_ratchet_tree_extension(true)
-                    .max_past_epochs(5)
-                    .sender_ratchet_configuration(SenderRatchetConfiguration::new(10, 2000))
+                    .max_past_epochs(16)
+                    .sender_ratchet_configuration(SenderRatchetConfiguration::new(128, 2000))
                     .build(),
             );
         if let Some(tree) = ratchet_tree {
