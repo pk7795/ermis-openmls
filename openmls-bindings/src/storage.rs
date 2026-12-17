@@ -85,16 +85,28 @@ impl PersistentCryptoProvider {
     }
 
     fn open_connection(db_path: &str) -> rusqlite::Result<Connection> {
-        if db_path.starts_with("file:") {
+        let conn = if db_path.starts_with("file:") {
             Connection::open_with_flags(
                 db_path,
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
                     | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
                     | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-            )
+            )?
         } else {
-            Connection::open(db_path)
+            Connection::open(db_path)?
+        };
+        // Enable SQLite WAL mode on file-backed provider databases to eliminate
+        // rollback-journal create/fsync/delete overhead during multi-channel sync
+        // while preserving SAVEPOINT atomicity and concurrent read snapshots.
+        if !db_path.starts_with("file:") && db_path != ":memory:" {
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA synchronous = NORMAL;
+                 PRAGMA busy_timeout = 5000;
+                 PRAGMA temp_store = MEMORY;",
+            )?;
         }
+        Ok(conn)
     }
 
     pub(crate) fn is_available(&self) -> bool {

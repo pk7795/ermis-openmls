@@ -10,6 +10,7 @@
 mod commit;
 mod messaging;
 mod proposal;
+pub mod sharding;
 mod state;
 mod welcome_candidate;
 mod group_info_validation;

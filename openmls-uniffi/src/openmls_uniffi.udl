@@ -94,6 +94,13 @@ dictionary ProcessedMessage {
     bytes aad;
 };
 
+dictionary BatchDecryptOutput {
+    sequence<ProcessedMessage> messages;
+    u32? failed_index;
+    string? error_code;
+    string? error_message;
+};
+
 dictionary ExportedEpochArchiveV2 {
     bytes archive_bytes;
     bytes snapshot_bytes;
@@ -150,6 +157,9 @@ interface Provider {
 
     [Throws=MlsError]
     string key_package_upload_provider_id();
+
+    [Throws=MlsError]
+    void save_group_states_batch(sequence<Group> groups);
 };
 
 interface Identity {
@@ -281,6 +291,9 @@ interface Group {
 
     [Throws=MlsError]
     ProcessedMessage process_message_deferred(Provider provider, bytes msg);
+
+    [Throws=MlsError]
+    BatchDecryptOutput decrypt_application_batch_deferred(sequence<bytes> msgs);
 
     [Throws=MlsError]
     ProcessedMessage process_message_with_context(Provider provider, bytes msg, string context_json, string event_id, string cid, u64 group_generation, u64 event_epoch, boolean defer_secret_persistence);

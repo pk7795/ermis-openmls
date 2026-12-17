@@ -34,11 +34,112 @@ pub enum MessageType {
 /// Result of processing an incoming message
 #[wasm_bindgen]
 pub struct ProcessedMessage {
-    message_type: MessageType,
-    content: Option<Vec<u8>>,
-    sender_index: u32,
-    epoch: u64,
-    aad: Vec<u8>,
+    pub(crate) message_type: MessageType,
+    pub(crate) content: Option<Vec<u8>>,
+    pub(crate) sender_index: u32,
+    pub(crate) epoch: u64,
+    pub(crate) aad: Vec<u8>,
+}
+
+/// Result of a deferred application-only batch decryption.
+#[wasm_bindgen]
+pub struct BatchDecryptOutput {
+    pub(crate) messages: Vec<ProcessedMessage>,
+    pub(crate) failed_index: Option<u32>,
+    pub(crate) error_code: Option<String>,
+    pub(crate) error_message: Option<String>,
+}
+
+#[wasm_bindgen]
+impl BatchDecryptOutput {
+    /// Number of decrypted application messages in the healthy prefix.
+    pub fn len(&self) -> usize {
+        self.messages.len()
+    }
+
+    /// True if no messages were decrypted.
+    pub fn is_empty(&self) -> bool {
+        self.messages.is_empty()
+    }
+
+    /// Index of the first failing message, if any.
+    #[wasm_bindgen(getter)]
+    pub fn failed_index(&self) -> Option<u32> {
+        self.failed_index
+    }
+
+    /// Typed `MlsErrorCode` string for the failing message, if any.
+    #[wasm_bindgen(getter)]
+    pub fn error_code(&self) -> Option<String> {
+        self.error_code.clone()
+    }
+
+    /// Human-readable error message for the failing message, if any.
+    #[wasm_bindgen(getter)]
+    pub fn error_message(&self) -> Option<String> {
+        self.error_message.clone()
+    }
+
+    /// Decrypted plaintext bytes for entry `index`.
+    pub fn content_at(&self, index: usize) -> Option<Vec<u8>> {
+        self.messages.get(index).and_then(|m| m.content.clone())
+    }
+
+    /// Sender leaf index for entry `index`.
+    pub fn sender_index_at(&self, index: usize) -> Option<u32> {
+        self.messages.get(index).map(|m| m.sender_index)
+    }
+
+    /// MLS epoch for entry `index`.
+    pub fn epoch_at(&self, index: usize) -> Option<u64> {
+        self.messages.get(index).map(|m| m.epoch)
+    }
+
+    /// AAD bytes for entry `index`.
+    pub fn aad_at(&self, index: usize) -> Option<Vec<u8>> {
+        self.messages.get(index).map(|m| m.aad.clone())
+    }
+
+    /// Materialize all decrypted prefix entries as a JS array of plain objects:
+    /// `{ content: Uint8Array, sender_index: number, epoch: bigint, aad: Uint8Array }`.
+    pub fn to_js_messages(&self) -> Result<js_sys::Array, MlsError> {
+        let arr = js_sys::Array::new_with_length(self.messages.len() as u32);
+        for (idx, msg) in self.messages.iter().enumerate() {
+            let obj = js_sys::Object::new();
+            let content = msg.content.as_deref().unwrap_or(&[]);
+            js_sys::Reflect::set(
+                &obj,
+                &JsValue::from_str("content"),
+                &js_sys::Uint8Array::from(content),
+            )
+            .map_err(|_| MlsError::new(MlsErrorCode::SerializationError, "Failed to set content"))?;
+            js_sys::Reflect::set(
+                &obj,
+                &JsValue::from_str("sender_index"),
+                &JsValue::from_f64(msg.sender_index as f64),
+            )
+            .map_err(|_| {
+                MlsError::new(
+                    MlsErrorCode::SerializationError,
+                    "Failed to set sender_index",
+                )
+            })?;
+            js_sys::Reflect::set(
+                &obj,
+                &JsValue::from_str("epoch"),
+                &JsValue::from(msg.epoch),
+            )
+            .map_err(|_| MlsError::new(MlsErrorCode::SerializationError, "Failed to set epoch"))?;
+            js_sys::Reflect::set(
+                &obj,
+                &JsValue::from_str("aad"),
+                &js_sys::Uint8Array::from(msg.aad.as_slice()),
+            )
+            .map_err(|_| MlsError::new(MlsErrorCode::SerializationError, "Failed to set aad"))?;
+            arr.set(idx as u32, obj.into());
+        }
+        Ok(arr)
+    }
 }
 
 /// Sender data decoded from an archived epoch.
@@ -623,9 +724,157 @@ impl Group {
         let processed = self.process_message(provider, msg)?;
         Ok(processed.content.unwrap_or_default())
     }
+
+    /// Decrypt a contiguous batch of encrypted application messages in RAM without
+    /// persisting message secrets after every item. Caller must commit decrypted
+    /// plaintexts and persist `group.save_state(provider)` durably before publishing.
+    ///
+    /// Non-application messages (Commit/Proposal/PublicMessage) are rejected BEFORE
+    /// touching MLS state, returning the healthy prefix decrypted so far.
+    pub fn decrypt_application_batch_deferred(
+        &mut self,
+        provider: &Provider,
+        ciphertexts: js_sys::Array,
+    ) -> Result<BatchDecryptOutput, MlsError> {
+        let mut msgs = Vec::with_capacity(ciphertexts.length() as usize);
+        for idx in 0..ciphertexts.length() {
+            let val = ciphertexts.get(idx);
+            let arr = val.dyn_into::<js_sys::Uint8Array>().map_err(|_| {
+                MlsError::new(
+                    MlsErrorCode::InvalidMessage,
+                    "ciphertexts entries must be Uint8Array",
+                )
+            })?;
+            msgs.push(arr.to_vec());
+        }
+        self.decrypt_application_batch_deferred_vec(provider, &msgs)
+    }
 }
 
 impl Group {
+    /// Pure-Rust implementation of deferred application-only batch decryption.
+    pub fn decrypt_application_batch_deferred_vec(
+        &mut self,
+        provider: &Provider,
+        msgs: &[Vec<u8>],
+    ) -> Result<BatchDecryptOutput, MlsError> {
+        let mut out = Vec::with_capacity(msgs.len());
+        for (index, raw) in msgs.iter().enumerate() {
+            let mut slice = raw.as_slice();
+            let parsed = match MlsMessageIn::tls_deserialize(&mut slice) {
+                Ok(msg) if slice.is_empty() => msg,
+                Ok(_) => {
+                    let err = MlsError::new(MlsErrorCode::InvalidMessage, "Trailing message bytes");
+                    return Ok(BatchDecryptOutput {
+                        messages: out,
+                        failed_index: Some(index as u32),
+                        error_code: Some(err.code_name()),
+                        error_message: Some(err.message()),
+                    });
+                }
+                Err(_) => {
+                    let err = MlsError::new(
+                        MlsErrorCode::DeserializationError,
+                        "Message deserialization failed",
+                    );
+                    return Ok(BatchDecryptOutput {
+                        messages: out,
+                        failed_index: Some(index as u32),
+                        error_code: Some(err.code_name()),
+                        error_message: Some(err.message()),
+                    });
+                }
+            };
+
+            let proto = match parsed.extract() {
+                MlsMessageBodyIn::PrivateMessage(private_msg) => {
+                    let proto = openmls::framing::ProtocolMessage::from(private_msg);
+                    if proto.content_type() == openmls::framing::ContentType::Application {
+                        proto
+                    } else {
+                        let err = MlsError::new(
+                            MlsErrorCode::InvalidMessage,
+                            "Expected private application message",
+                        );
+                        return Ok(BatchDecryptOutput {
+                            messages: out,
+                            failed_index: Some(index as u32),
+                            error_code: Some(err.code_name()),
+                            error_message: Some(err.message()),
+                        });
+                    }
+                }
+                _ => {
+                    let err = MlsError::new(
+                        MlsErrorCode::InvalidMessage,
+                        "Expected private application message",
+                    );
+                    return Ok(BatchDecryptOutput {
+                        messages: out,
+                        failed_index: Some(index as u32),
+                        error_code: Some(err.code_name()),
+                        error_message: Some(err.message()),
+                    });
+                }
+            };
+
+            let msg_epoch = proto.epoch().as_u64();
+            let group_epoch = self.mls_group.epoch().as_u64();
+            let processed = match self
+                .mls_group
+                .process_message_deferred(provider.as_ref(), proto)
+            {
+                Ok(p) => p,
+                Err(error) => {
+                    let mapped =
+                        map_process_error_with_epochs(error, Some(group_epoch), Some(msg_epoch));
+                    return Ok(BatchDecryptOutput {
+                        messages: out,
+                        failed_index: Some(index as u32),
+                        error_code: Some(mapped.code_name()),
+                        error_message: Some(mapped.message()),
+                    });
+                }
+            };
+
+            let epoch = processed.epoch().as_u64();
+            let sender_index = match processed.sender() {
+                openmls::prelude::Sender::Member(idx) => idx.u32(),
+                _ => 0,
+            };
+            let aad = processed.aad().to_vec();
+            match processed.into_content() {
+                openmls::framing::ProcessedMessageContent::ApplicationMessage(app) => {
+                    out.push(ProcessedMessage {
+                        message_type: MessageType::ApplicationMessage,
+                        content: Some(app.into_bytes()),
+                        sender_index,
+                        epoch,
+                        aad,
+                    });
+                }
+                _ => {
+                    let err = MlsError::new(
+                        MlsErrorCode::InvalidMessage,
+                        "Expected application message",
+                    );
+                    return Ok(BatchDecryptOutput {
+                        messages: out,
+                        failed_index: Some(index as u32),
+                        error_code: Some(err.code_name()),
+                        error_message: Some(err.message()),
+                    });
+                }
+            }
+        }
+
+        Ok(BatchDecryptOutput {
+            messages: out,
+            failed_index: None,
+            error_code: None,
+            error_message: None,
+        })
+    }
     fn restore_durable_group_after_historical_failure(
         &mut self,
         provider: &Provider,

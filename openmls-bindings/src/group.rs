@@ -44,11 +44,15 @@ impl Clone for Group {
 }
 
 impl Group {
-    fn lock_group(&self) -> MutexGuard<'_, MlsGroup> {
+    pub(crate) fn lock_group(&self) -> MutexGuard<'_, MlsGroup> {
         self.mls_group.lock().unwrap_or_else(|poisoned| {
             mls_error!("[MLS] recovering a poisoned group mutex");
             poisoned.into_inner()
         })
+    }
+
+    pub(crate) fn group_lock_ptr(&self) -> usize {
+        Arc::as_ptr(&self.mls_group) as usize
     }
 
     // ========================================================================
@@ -563,6 +567,136 @@ impl Group {
         msg: Vec<u8>,
     ) -> crate::MlsResult<ProcessedMessage> {
         self.process_message_with_secret_persistence(provider, msg, false, None)
+    }
+
+    /// Lock-free deferred batch decryption for private ApplicationMessages.
+    ///
+    /// Acquires ONLY this group's mutex (never the global SQLite `Provider`
+    /// mutex), using a thread-local stateless `OpenMlsRustCrypto` instance so
+    /// independent channels can decrypt in true multi-core parallel with a
+    /// single FFI crossing per batch. Non-application messages are rejected
+    /// before touching MLS state; stops at the first error so callers can
+    /// persist the healthy prefix via `Provider::save_group_states_batch`.
+    pub fn decrypt_application_batch_deferred(
+        &self,
+        msgs: Vec<Vec<u8>>,
+    ) -> crate::MlsResult<BatchDecryptOutput> {
+        if msgs.is_empty() {
+            return Ok(BatchDecryptOutput {
+                messages: Vec::new(),
+                failed_index: None,
+                error_code: None,
+                error_message: None,
+            });
+        }
+
+        let crypto_provider = openmls_rust_crypto::OpenMlsRustCrypto::default();
+        let mut group = self.lock_group();
+        let mut out = Vec::with_capacity(msgs.len());
+
+        for (index, raw) in msgs.into_iter().enumerate() {
+            let mut msg_slice = raw.as_slice();
+            let mls_msg = match MlsMessageIn::tls_deserialize(&mut msg_slice) {
+                Ok(parsed) if msg_slice.is_empty() => parsed,
+                Ok(_) => {
+                    let err = MlsError::InvalidMessage;
+                    return Ok(BatchDecryptOutput {
+                        messages: out,
+                        failed_index: Some(index as u32),
+                        error_code: Some(err.variant_name().to_string()),
+                        error_message: Some(err.to_string()),
+                    });
+                }
+                Err(_) => {
+                    let err = MlsError::DeserializationError;
+                    return Ok(BatchDecryptOutput {
+                        messages: out,
+                        failed_index: Some(index as u32),
+                        error_code: Some(err.variant_name().to_string()),
+                        error_message: Some(err.to_string()),
+                    });
+                }
+            };
+
+            let proto = match mls_msg.extract() {
+                MlsMessageBodyIn::PrivateMessage(private_msg) => {
+                    let proto = openmls::framing::ProtocolMessage::from(private_msg);
+                    if proto.content_type() == openmls::framing::ContentType::Application {
+                        proto
+                    } else {
+                        let err = MlsError::InvalidMessage;
+                        return Ok(BatchDecryptOutput {
+                            messages: out,
+                            failed_index: Some(index as u32),
+                            error_code: Some(err.variant_name().to_string()),
+                            error_message: Some(err.to_string()),
+                        });
+                    }
+                }
+                _ => {
+                    let err = MlsError::InvalidMessage;
+                    return Ok(BatchDecryptOutput {
+                        messages: out,
+                        failed_index: Some(index as u32),
+                        error_code: Some(err.variant_name().to_string()),
+                        error_message: Some(err.to_string()),
+                    });
+                }
+            };
+
+            let msg_epoch = proto.epoch().as_u64();
+            let group_epoch = group.epoch().as_u64();
+
+            let processed_msg = match group.process_message_deferred(&crypto_provider, proto) {
+                Ok(processed) => processed,
+                Err(error) => {
+                    let mapped =
+                        map_process_message_error_with_epochs(error, Some(group_epoch), Some(msg_epoch));
+                    return Ok(BatchDecryptOutput {
+                        messages: out,
+                        failed_index: Some(index as u32),
+                        error_code: Some(mapped.variant_name().to_string()),
+                        error_message: Some(mapped.to_string()),
+                    });
+                }
+            };
+
+            let epoch = processed_msg.epoch().as_u64();
+            let sender_index = if let openmls::prelude::Sender::Member(idx) = processed_msg.sender() {
+                idx.u32()
+            } else {
+                0
+            };
+            let aad = processed_msg.aad().to_vec();
+
+            match processed_msg.into_content() {
+                openmls::framing::ProcessedMessageContent::ApplicationMessage(app_msg) => {
+                    out.push(ProcessedMessage {
+                        message_type: MessageType::ApplicationMessage,
+                        content: Some(app_msg.into_bytes()),
+                        sender_index,
+                        epoch,
+                        aad,
+                    });
+                }
+                _ => {
+                    let err = MlsError::InvalidMessage;
+                    return Ok(BatchDecryptOutput {
+                        messages: out,
+                        failed_index: Some(index as u32),
+                        error_code: Some(err.variant_name().to_string()),
+                        error_message: Some(err.to_string()),
+                    });
+                }
+            }
+        }
+
+        Ok(BatchDecryptOutput {
+            messages: out,
+            failed_index: None,
+            error_code: None,
+            error_message: None,
+        })
     }
 
     fn process_message_with_secret_persistence(

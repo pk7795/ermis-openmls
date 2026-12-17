@@ -7,8 +7,8 @@ use crate::{
     identity::{Identity, KeyPackage},
     provider::Provider,
     types::{
-        ArchivedMessage, CommitBundle, ExportedEpochArchiveV2, ExternalJoinResult, MemberInfo,
-        ProcessedMessage, ProposalMessage, RatchetTree,
+        ArchivedMessage, BatchDecryptOutput, CommitBundle, ExportedEpochArchiveV2,
+        ExternalJoinResult, MemberInfo, ProcessedMessage, ProposalMessage, RatchetTree,
     },
 };
 
@@ -19,6 +19,10 @@ pub struct Group {
 impl Group {
     fn from_core(inner: openmls_bindings_core::Group) -> Self {
         Self { inner }
+    }
+
+    pub(crate) fn core(&self) -> &openmls_bindings_core::Group {
+        &self.inner
     }
 
     pub fn create_with_cid(
@@ -259,6 +263,17 @@ impl Group {
         Ok(self
             .inner
             .process_message_deferred(provider.core(), msg)
+            .map_err(MlsError::from_core)?
+            .into())
+    }
+
+    pub fn decrypt_application_batch_deferred(
+        &self,
+        msgs: Vec<Vec<u8>>,
+    ) -> Result<BatchDecryptOutput, MlsError> {
+        Ok(self
+            .inner
+            .decrypt_application_batch_deferred(msgs)
             .map_err(MlsError::from_core)?
             .into())
     }

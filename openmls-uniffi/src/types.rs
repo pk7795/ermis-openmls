@@ -104,6 +104,24 @@ pub struct ProcessedMessage {
     pub aad: Vec<u8>,
 }
 
+pub struct BatchDecryptOutput {
+    pub messages: Vec<ProcessedMessage>,
+    pub failed_index: Option<u32>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+}
+
+impl From<openmls_bindings_core::BatchDecryptOutput> for BatchDecryptOutput {
+    fn from(value: openmls_bindings_core::BatchDecryptOutput) -> Self {
+        Self {
+            messages: value.messages.into_iter().map(Into::into).collect(),
+            failed_index: value.failed_index,
+            error_code: value.error_code,
+            error_message: value.error_message,
+        }
+    }
+}
+
 pub struct ExportedEpochArchiveV2 {
     pub archive_bytes: Vec<u8>,
     pub snapshot_bytes: Vec<u8>,

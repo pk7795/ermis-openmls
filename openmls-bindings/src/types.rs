@@ -74,6 +74,7 @@ pub struct ProposalMessage {
 }
 
 /// Result of processing an incoming message
+#[derive(Debug, Clone)]
 pub struct ProcessedMessage {
     pub message_type: MessageType,
     pub content: Option<Vec<u8>>,
@@ -127,4 +128,17 @@ impl ExternalJoinResult {
 pub struct ApplicationSendArtifact {
     pub ciphertext: Vec<u8>,
     pub epoch: u64,
+}
+
+/// Output of lock-free deferred batch decryption for a single MLS group.
+///
+/// Decryption stops at the first error so the caller can durably persist the
+/// healthy decrypted prefix `[0..messages.len()]` and handle `failed_index`
+/// through the single-message path with exact structured error semantics.
+#[derive(Debug, Clone)]
+pub struct BatchDecryptOutput {
+    pub messages: Vec<ProcessedMessage>,
+    pub failed_index: Option<u32>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
 }

@@ -2,6 +2,8 @@
 
 use std::sync::Mutex;
 
+use openmls_traits::OpenMlsProvider;
+
 use crate::{errors::MlsError, storage::PersistentCryptoProvider};
 
 /// MLS crypto provider backed by SQLite.
@@ -83,6 +85,29 @@ impl Provider {
         self.lock()?
             .delete_identity()
             .map_err(|_| Self::storage_error("delete_identity"))
+    }
+
+    /// Atomically persist multiple groups' current states in ONE SQLite
+    /// `SAVEPOINT` transaction. Locks groups in deterministic pointer order
+    /// BEFORE acquiring the provider mutex to guarantee AB-BA deadlock freedom.
+    pub fn save_group_states_batch(&self, groups: &[&crate::group::Group]) -> crate::MlsResult<()> {
+        if groups.is_empty() {
+            return Ok(());
+        }
+        let mut ordered: Vec<&crate::group::Group> = groups.to_vec();
+        ordered.sort_by_key(|group| group.group_lock_ptr());
+        ordered.dedup_by_key(|group| group.group_lock_ptr());
+
+        let locked_groups: Vec<_> = ordered.iter().map(|group| group.lock_group()).collect();
+        let prov_guard = self.lock()?;
+        prov_guard.transaction(|persistent| {
+            for group in &locked_groups {
+                group
+                    .store(persistent.storage())
+                    .map_err(|_| MlsError::StorageError)?;
+            }
+            Ok(())
+        })
     }
 
     #[cfg(test)]

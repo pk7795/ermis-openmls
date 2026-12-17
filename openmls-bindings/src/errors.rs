@@ -110,6 +110,41 @@ impl fmt::Display for MlsError {
 impl std::error::Error for MlsError {}
 
 impl MlsError {
+    /// Stable PascalCase variant name matching UniFFI `MlsError` enum names.
+    pub fn variant_name(&self) -> &'static str {
+        match self {
+            MlsError::SerializationError => "SerializationError",
+            MlsError::DeserializationError => "DeserializationError",
+            MlsError::MemberNotFound => "MemberNotFound",
+            MlsError::InvalidMessage => "InvalidMessage",
+            MlsError::MessageAlreadyConsumed => "MessageAlreadyConsumed",
+            MlsError::InvalidCid => "InvalidCid",
+            MlsError::InvalidGroupId => "InvalidGroupId",
+            MlsError::StorageError => "StorageError",
+            MlsError::GroupNotFound => "GroupNotFound",
+            MlsError::CryptoError => "CryptoError",
+            MlsError::InvalidState => "InvalidState",
+            MlsError::ExternalCommitError => "ExternalCommitError",
+            MlsError::InternalError => "InternalError",
+            MlsError::NoMatchingKeyPackage => "NoMatchingKeyPackage",
+            MlsError::LifetimeRangeInvalid => "LifetimeRangeInvalid",
+            MlsError::LeafNotYetValid => "LeafNotYetValid",
+            MlsError::KeyPackageExpired => "KeyPackageExpired",
+            MlsError::InvalidClock => "InvalidClock",
+            MlsError::StorageCorruption => "StorageCorruption",
+            MlsError::GroupInfoInvalid => "GroupInfoInvalid",
+            MlsError::EpochConflict => "EpochConflict",
+            MlsError::TransportUnknown => "TransportUnknown",
+            MlsError::AcceptanceMetadataInvalid => "AcceptanceMetadataInvalid",
+            MlsError::TooDistantInThePast => "TooDistantInThePast",
+            MlsError::TooDistantInTheFuture => "TooDistantInTheFuture",
+            MlsError::WrongEpoch => "WrongEpoch",
+            MlsError::NoPastEpochData => "NoPastEpochData",
+            MlsError::CannotDecryptOwnMessage => "CannotDecryptOwnMessage",
+            MlsError::AeadDecryptionError => "AeadDecryptionError",
+        }
+    }
+
     pub(crate) fn from_leaf_validation(
         error: openmls::treesync::errors::LeafNodeValidationError,
     ) -> Self {

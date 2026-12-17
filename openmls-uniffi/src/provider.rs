@@ -1,6 +1,8 @@
 //! UniFFI adapter for the binding-neutral provider.
 
-use crate::errors::MlsError;
+use std::sync::Arc;
+
+use crate::{errors::MlsError, group::Group};
 
 pub struct Provider {
     inner: openmls_bindings_core::Provider,
@@ -52,6 +54,13 @@ impl Provider {
 
     pub fn delete_identity(&self) -> Result<(), MlsError> {
         self.inner.delete_identity().map_err(MlsError::from_core)
+    }
+
+    pub fn save_group_states_batch(&self, groups: Vec<Arc<Group>>) -> Result<(), MlsError> {
+        let refs: Vec<&openmls_bindings_core::Group> = groups.iter().map(|g| g.core()).collect();
+        self.inner
+            .save_group_states_batch(&refs)
+            .map_err(MlsError::from_core)
     }
 
     pub(crate) fn core(&self) -> &openmls_bindings_core::Provider {
