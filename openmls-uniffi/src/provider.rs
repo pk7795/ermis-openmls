@@ -63,6 +63,22 @@ impl Provider {
             .map_err(MlsError::from_core)
     }
 
+    pub fn export_group_snapshot_json(&self, group_id: Vec<u8>) -> Result<Option<Vec<u8>>, MlsError> {
+        self.inner
+            .export_group_snapshot_json(group_id)
+            .map_err(MlsError::from_core)
+    }
+
+    pub fn restore_group_snapshot_json(
+        &self,
+        group_id: Vec<u8>,
+        payload: Vec<u8>,
+    ) -> Result<bool, MlsError> {
+        self.inner
+            .restore_group_snapshot_json(group_id, payload)
+            .map_err(MlsError::from_core)
+    }
+
     pub(crate) fn core(&self) -> &openmls_bindings_core::Provider {
         &self.inner
     }

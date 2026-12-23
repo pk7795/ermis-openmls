@@ -160,6 +160,12 @@ interface Provider {
 
     [Throws=MlsError]
     void save_group_states_batch(sequence<Group> groups);
+
+    [Throws=MlsError]
+    bytes? export_group_snapshot_json(bytes group_id);
+
+    [Throws=MlsError]
+    boolean restore_group_snapshot_json(bytes group_id, bytes payload);
 };
 
 interface Identity {
