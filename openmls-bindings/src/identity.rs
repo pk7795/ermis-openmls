@@ -138,18 +138,37 @@ impl Identity {
         Ok(bundle.key_package().leaf_node().signature_key().as_slice() == self.keypair.public())
     }
 
-    /// Generate a single key package for this identity
+    /// Generate a single key package for this identity (default 30-day lifetime)
     pub fn key_package(&self, provider: &Provider) -> crate::MlsResult<KeyPackage> {
-        let guard = provider.lock()?;
-        self.key_package_in(&guard)
+        self.key_package_with_lifetime(provider, None)
     }
 
-    pub(crate) fn key_package_in(
+    /// Generate a single key package with an optional lifetime in seconds
+    /// (defaults to 30 days / `2_592_000s` when `None`).
+    pub fn key_package_with_lifetime(
+        &self,
+        provider: &Provider,
+        lifetime_secs: Option<u64>,
+    ) -> crate::MlsResult<KeyPackage> {
+        let guard = provider.lock()?;
+        self.key_package_in_with_lifetime(&guard, lifetime_secs)
+    }
+
+    pub(crate) fn key_package_in_with_lifetime(
         &self,
         guard: &crate::storage::PersistentCryptoProvider,
+        lifetime_secs: Option<u64>,
     ) -> crate::MlsResult<KeyPackage> {
+        let builder = OpenMlsKeyPackage::builder()
+            .key_package_lifetime_secs(lifetime_secs)
+            .map_err(|error| match error {
+                openmls::key_packages::LifetimeCreationError::InvalidClock => MlsError::InvalidClock,
+                openmls::key_packages::LifetimeCreationError::InvalidRange => {
+                    MlsError::LifetimeRangeInvalid
+                }
+            })?;
         Ok(KeyPackage {
-            inner: OpenMlsKeyPackage::builder()
+            inner: builder
                 .build(
                     CIPHERSUITE,
                     guard,
@@ -171,13 +190,26 @@ impl Identity {
         })
     }
 
-    /// Generate multiple key packages
+    /// Generate multiple key packages (default 30-day lifetime)
     pub fn key_packages(
         &self,
         provider: &Provider,
         count: u32,
     ) -> crate::MlsResult<Vec<KeyPackage>> {
-        (0..count).map(|_| self.key_package(provider)).collect()
+        self.key_packages_with_lifetime(provider, count, None)
+    }
+
+    /// Generate multiple key packages with an optional lifetime in seconds
+    /// (defaults to 30 days / `2_592_000s` when `None`).
+    pub fn key_packages_with_lifetime(
+        &self,
+        provider: &Provider,
+        count: u32,
+        lifetime_secs: Option<u64>,
+    ) -> crate::MlsResult<Vec<KeyPackage>> {
+        (0..count)
+            .map(|_| self.key_package_with_lifetime(provider, lifetime_secs))
+            .collect()
     }
 
     /// Serialize identity for storage
@@ -288,6 +320,16 @@ impl KeyPackage {
             .hash_ref(guard.crypto())
             .map_err(|_| MlsError::CryptoError)?;
         Ok(hash_ref.as_slice().to_vec())
+    }
+
+    /// Return the KeyPackage leaf lifetime `not_before` Unix timestamp in seconds.
+    pub fn lifetime_not_before(&self) -> u64 {
+        self.inner.life_time().not_before()
+    }
+
+    /// Return the KeyPackage leaf lifetime `not_after` Unix timestamp in seconds.
+    pub fn lifetime_not_after(&self) -> u64 {
+        self.inner.life_time().not_after()
     }
 }
 

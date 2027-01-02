@@ -252,12 +252,11 @@ impl ExternalCommitBuilder {
         // If there is a group member in the group with the same identity as us,
         // commit a remove proposal.
         let our_signature_key = credential_with_key.signature_key.as_slice();
-        let remove_proposal = public_group.members().find_map(|member| {
-            (member.signature_key == our_signature_key).then_some(Proposal::remove(
-                RemoveProposal {
-                    removed: member.index,
-                },
-            ))
+        let removed_own_leaf_index = public_group
+            .members()
+            .find_map(|member| (member.signature_key == our_signature_key).then_some(member.index));
+        let remove_proposal = removed_own_leaf_index.map(|removed| {
+            Proposal::remove(RemoveProposal { removed })
         });
 
         let inline_proposals = inline_proposals
@@ -313,6 +312,7 @@ impl ExternalCommitBuilder {
             wire_format_policy: original_wire_format_policy,
             credential: credential_with_key.clone(),
             aad,
+            removed_own_leaf_index,
         });
         let leaf_node_parameters = LeafNodeParameters::builder()
             .with_credential_with_key(credential_with_key)
@@ -364,6 +364,7 @@ impl CommitBuilder<'_, super::Complete, MlsGroup> {
                 super::Complete {
                     result: create_commit_result,
                     original_wire_format_policy,
+                    removed_own_leaf_index,
                 },
             ..
         } = self;
@@ -396,6 +397,7 @@ impl CommitBuilder<'_, super::Complete, MlsGroup> {
             commit: mls_message,
             welcome: create_commit_result.welcome_option,
             group_info: create_commit_result.group_info,
+            removed_own_leaf_index,
         };
 
         Ok((group, bundle))

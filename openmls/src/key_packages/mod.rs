@@ -137,7 +137,10 @@ pub(crate) mod tests;
 
 // Public types
 pub use key_package_in::KeyPackageIn;
-pub use lifetime::{Lifetime, LifetimeCreationError, MAX_LEAF_NODE_LIFETIME_RANGE_SECONDS};
+pub use lifetime::{
+    Lifetime, LifetimeCreationError, DEFAULT_ERMIS_KEY_PACKAGE_LIFETIME_SECONDS,
+    MAX_LEAF_NODE_LIFETIME_RANGE_SECONDS,
+};
 
 /// The unsigned payload of a key package.
 /// Any modification must happen on this unsigned struct. Use `sign` to get a
@@ -479,6 +482,19 @@ impl KeyPackageBuilder {
         self
     }
 
+    /// Set the key package lifetime from an optional duration in seconds,
+    /// defaulting to [`DEFAULT_ERMIS_KEY_PACKAGE_LIFETIME_SECONDS`] (30 days)
+    /// when `None`.
+    pub fn key_package_lifetime_secs(
+        mut self,
+        lifetime_secs: Option<u64>,
+    ) -> Result<Self, LifetimeCreationError> {
+        let duration = lifetime_secs.unwrap_or(DEFAULT_ERMIS_KEY_PACKAGE_LIFETIME_SECONDS);
+        let lifetime = Lifetime::try_new(duration)?;
+        self.key_package_lifetime.replace(lifetime);
+        Ok(self)
+    }
+
     /// Set the key package extensions.
     pub fn key_package_extensions(mut self, extensions: Extensions<KeyPackage>) -> Self {
         self.key_package_extensions.replace(extensions);
@@ -540,7 +556,7 @@ impl KeyPackageBuilder {
             credential_with_key,
             match self.key_package_lifetime {
                 Some(lifetime) => lifetime,
-                None => Lifetime::try_default()?,
+                None => Lifetime::try_new(DEFAULT_ERMIS_KEY_PACKAGE_LIFETIME_SECONDS)?,
             },
             self.key_package_extensions.unwrap_or_default(),
             self.leaf_node_capabilities.unwrap_or_default(),
@@ -569,7 +585,7 @@ impl KeyPackageBuilder {
             credential_with_key,
             match self.key_package_lifetime {
                 Some(lifetime) => lifetime,
-                None => Lifetime::try_default()?,
+                None => Lifetime::try_new(DEFAULT_ERMIS_KEY_PACKAGE_LIFETIME_SECONDS)?,
             },
             self.key_package_extensions.unwrap_or_default(),
             self.leaf_node_capabilities.unwrap_or_default(),

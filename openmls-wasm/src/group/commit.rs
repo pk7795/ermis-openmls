@@ -7,11 +7,12 @@ use openmls::framing::MlsMessageOut;
 use openmls::messages::group_info::GroupInfo;
 use openmls::prelude::LeafNodeIndex;
 use openmls_traits::OpenMlsProvider;
+use sha2::{Digest, Sha256};
 use tls_codec::Serialize;
-use wasm_bindgen::prelude::*;
+use wasm_bindgen::{prelude::*, JsCast};
 
 use crate::{
-    errors::MlsError,
+    errors::{MlsError, MlsErrorCode},
     identity::{Identity, KeyPackage},
     Group, Provider,
 };
@@ -63,7 +64,115 @@ impl CommitBundle {
     }
 }
 
+/// Result of committing group changes with optional signature-key-hash evictions.
+#[wasm_bindgen]
+pub struct CommitGroupChangesResult {
+    commit_bundle: Option<CommitBundle>,
+    removed_hashes: Vec<Vec<u8>>,
+    not_found_hashes: Vec<Vec<u8>>,
+}
+
+#[wasm_bindgen]
+impl CommitGroupChangesResult {
+    /// Take the generated CommitBundle (or `undefined` when all requested
+    /// signature-key hashes were already absent and no other operations applied).
+    #[wasm_bindgen(getter)]
+    pub fn commit_bundle(&mut self) -> Option<CommitBundle> {
+        self.commit_bundle.take()
+    }
+
+    /// Whether a commit bundle was produced.
+    #[wasm_bindgen(getter)]
+    pub fn has_commit(&self) -> bool {
+        self.commit_bundle.is_some()
+    }
+
+    /// Array of 32-byte Uint8Array SHA-256 signature-key hashes removed by this commit.
+    pub fn removed_hashes(&self) -> js_sys::Array {
+        bytes_vec_to_js_array(&self.removed_hashes)
+    }
+
+    /// Array of 32-byte Uint8Array SHA-256 signature-key hashes not found in the tree.
+    pub fn not_found_hashes(&self) -> js_sys::Array {
+        bytes_vec_to_js_array(&self.not_found_hashes)
+    }
+}
+
+impl CommitGroupChangesResult {
+    /// Pure-Rust accessor for native unit tests and Rust consumers.
+    pub fn commit_bundle_ref(&self) -> Option<&CommitBundle> {
+        self.commit_bundle.as_ref()
+    }
+
+    /// Pure-Rust accessor for removed signature-key hashes.
+    pub fn removed_hashes_vec(&self) -> &[Vec<u8>] {
+        &self.removed_hashes
+    }
+
+    /// Pure-Rust accessor for absent signature-key hashes.
+    pub fn not_found_hashes_vec(&self) -> &[Vec<u8>] {
+        &self.not_found_hashes
+    }
+}
+
+fn bytes_vec_to_js_array(items: &[Vec<u8>]) -> js_sys::Array {
+    let arr = js_sys::Array::new_with_length(items.len() as u32);
+    for (idx, bytes) in items.iter().enumerate() {
+        arr.set(idx as u32, Uint8Array::from(bytes.as_slice()).into());
+    }
+    arr
+}
+
 impl CommitBundle {
+    pub(crate) fn try_new_typed(
+        commit: &MlsMessageOut,
+        welcome: Option<&MlsMessageOut>,
+        group_info: Option<GroupInfo>,
+    ) -> Result<Self, MlsError> {
+        let mut commit_bytes = vec![];
+        commit
+            .tls_serialize(&mut commit_bytes)
+            .map_err(|_| MlsError::new(MlsErrorCode::SerializationError, "Commit serialization failed"))?;
+
+        let welcome_bytes = welcome
+            .map(|w| {
+                let mut bytes = vec![];
+                w.tls_serialize(&mut bytes).map_err(|_| {
+                    MlsError::new(MlsErrorCode::SerializationError, "Welcome serialization failed")
+                })?;
+                Ok::<_, MlsError>(bytes)
+            })
+            .transpose()?;
+
+        let group_info_bytes = group_info
+            .map(|gi| {
+                let mls_msg: MlsMessageOut = gi.into();
+                let mut bytes = vec![];
+                mls_msg.tls_serialize(&mut bytes).map_err(|_| {
+                    MlsError::new(
+                        MlsErrorCode::SerializationError,
+                        "GroupInfo serialization failed",
+                    )
+                })?;
+                Ok::<_, MlsError>(bytes)
+            })
+            .transpose()?;
+
+        Ok(Self {
+            commit: commit_bytes,
+            welcome: welcome_bytes,
+            group_info: group_info_bytes,
+        })
+    }
+
+    pub(crate) fn try_new(
+        commit: &MlsMessageOut,
+        welcome: Option<&MlsMessageOut>,
+        group_info: Option<GroupInfo>,
+    ) -> Result<Self, JsError> {
+        Self::try_new_typed(commit, welcome, group_info)
+            .map_err(|err| JsError::new(&format!("[{}] {}", err.code_name(), err.message())))
+    }
     pub(crate) fn new(
         commit: &MlsMessageOut,
         welcome: Option<&MlsMessageOut>,
@@ -384,11 +493,47 @@ impl Group {
         let welcome_msg = welcome
             .map(|w| MlsMessageOut::from_welcome(w, openmls::prelude::ProtocolVersion::Mls10));
 
-        Ok(CommitBundle::from_remove_tuple(
-            commit_msg,
-            welcome_msg,
+        Ok(CommitBundle::try_new(
+            &commit_msg,
+            welcome_msg.as_ref(),
             group_info,
-        ))
+        )?)
+    }
+
+    /// Create one inline commit containing removals (by user ID and/or by
+    /// `SHA-256(signature_key)`), adds, and/or a self-update.
+    ///
+    /// `remove_signature_key_hashes` is a JS Array of 32-byte `Uint8Array` digests.
+    /// When `remove_signature_key_hashes` is non-empty and all target hashes are
+    /// already absent from the ratchet tree (with no other removals, adds, or
+    /// `force_self_update`), returns `CommitGroupChangesResult` with `has_commit = false`
+    /// and populated `not_found_hashes` without mutating group state.
+    pub fn commit_group_changes_with_signature_key_hashes(
+        &mut self,
+        provider: &Provider,
+        sender: &Identity,
+        remove_user_ids: Vec<String>,
+        remove_signature_key_hashes: js_sys::Array,
+        add_members: Vec<KeyPackage>,
+        force_self_update: bool,
+    ) -> Result<CommitGroupChangesResult, JsError> {
+        let mut hashes = Vec::with_capacity(remove_signature_key_hashes.length() as usize);
+        for idx in 0..remove_signature_key_hashes.length() {
+            let val = remove_signature_key_hashes.get(idx);
+            let arr = val.dyn_into::<Uint8Array>().map_err(|_| {
+                JsError::new("remove_signature_key_hashes entries must be Uint8Array")
+            })?;
+            hashes.push(arr.to_vec());
+        }
+        self.commit_group_changes_with_signature_key_hashes_vec(
+            provider,
+            sender,
+            remove_user_ids,
+            hashes,
+            add_members,
+            force_self_update,
+        )
+        .map_err(|err| JsError::new(&format!("[{}] {}", err.code_name(), err.message())))
     }
 
     /// Create one inline commit that removes stale members and adds new members.
@@ -519,4 +664,183 @@ fn mls_message_to_uint8array(msg: &MlsMessageOut) -> Uint8Array {
     let mut serialized = vec![];
     msg.tls_serialize(&mut serialized).unwrap();
     unsafe { Uint8Array::new(&Uint8Array::view(&serialized)) }
+}
+
+impl Group {
+    /// Native-safe pure-Rust implementation of `commit_group_changes_with_signature_key_hashes`
+    /// returning typed `MlsError` without touching `wasm_bindgen::JsError`.
+    pub fn commit_group_changes_with_signature_key_hashes_vec(
+        &mut self,
+        provider: &Provider,
+        sender: &Identity,
+        remove_user_ids: Vec<String>,
+        remove_signature_key_hashes: Vec<Vec<u8>>,
+        add_members: Vec<KeyPackage>,
+        force_self_update: bool,
+    ) -> Result<CommitGroupChangesResult, MlsError> {
+        let mut seen_hashes: HashSet<[u8; 32]> = HashSet::new();
+        let mut unique_hashes: Vec<[u8; 32]> = Vec::new();
+        for raw_hash in remove_signature_key_hashes {
+            let hash: [u8; 32] = raw_hash.try_into().map_err(|_| {
+                MlsError::new(
+                    MlsErrorCode::SerializationError,
+                    "Invalid signature key hash length (expected 32 bytes)",
+                )
+            })?;
+            if seen_hashes.insert(hash) {
+                unique_hashes.push(hash);
+            }
+        }
+
+        let own_leaf_index = self.mls_group.own_leaf_index().u32();
+        let mut remove_indices: Vec<u32> = Vec::new();
+
+        for user_id in &remove_user_ids {
+            for member in self.members_by_user_id(user_id) {
+                if member.index() == own_leaf_index {
+                    return Err(MlsError::new(
+                        MlsErrorCode::InvalidState,
+                        "commit_group_changes_with_signature_key_hashes cannot remove the sender's own leaf",
+                    ));
+                }
+                remove_indices.push(member.index());
+            }
+        }
+
+        let mut removed_hashes: Vec<Vec<u8>> = Vec::new();
+        let mut not_found_hashes: Vec<Vec<u8>> = Vec::new();
+
+        if !unique_hashes.is_empty() {
+            let member_hashes: Vec<(u32, [u8; 32])> = self
+                .mls_group
+                .members()
+                .map(|member| {
+                    let digest: [u8; 32] = Sha256::digest(&member.signature_key).into();
+                    (member.index.u32(), digest)
+                })
+                .collect();
+
+            for target_hash in &unique_hashes {
+                let mut matched_any = false;
+                for (leaf_idx, sig_hash) in &member_hashes {
+                    if sig_hash != target_hash {
+                        continue;
+                    }
+                    if *leaf_idx == own_leaf_index {
+                        return Err(MlsError::new(
+                            MlsErrorCode::InvalidState,
+                            "commit_group_changes_with_signature_key_hashes cannot remove the sender's own leaf",
+                        ));
+                    }
+                    remove_indices.push(*leaf_idx);
+                    matched_any = true;
+                }
+                if matched_any {
+                    removed_hashes.push(target_hash.to_vec());
+                } else {
+                    not_found_hashes.push(target_hash.to_vec());
+                }
+            }
+        }
+
+        remove_indices.sort_unstable();
+        remove_indices.dedup();
+
+        let removed_index_set: HashSet<u32> = remove_indices.iter().copied().collect();
+        let existing_sig_keys: HashSet<Vec<u8>> = self
+            .mls_group
+            .members()
+            .filter(|member| !removed_index_set.contains(&member.index.u32()))
+            .map(|member| member.signature_key.clone())
+            .collect();
+
+        if !seen_hashes.is_empty() {
+            for kp in &add_members {
+                let add_sig_hash: [u8; 32] =
+                    Sha256::digest(kp.0.leaf_node().signature_key().as_slice()).into();
+                if seen_hashes.contains(&add_sig_hash) {
+                    return Err(MlsError::new(
+                        MlsErrorCode::InvalidState,
+                        "commit_group_changes_with_signature_key_hashes cannot re-add a targeted eviction signer",
+                    ));
+                }
+            }
+        }
+
+        let key_packages: Vec<_> = add_members
+            .iter()
+            .filter(|kp| {
+                let sig_key = kp.0.leaf_node().signature_key().as_slice().to_vec();
+                !existing_sig_keys.contains(&sig_key)
+            })
+            .map(|kp| kp.0.clone())
+            .collect();
+
+        if remove_indices.is_empty() && key_packages.is_empty() && !force_self_update {
+            if !unique_hashes.is_empty() {
+                return Ok(CommitGroupChangesResult {
+                    commit_bundle: None,
+                    removed_hashes,
+                    not_found_hashes,
+                });
+            }
+            return Err(MlsError::new(
+                MlsErrorCode::InvalidState,
+                "commit_group_changes_with_signature_key_hashes requires at least one remove, add, or self-update operation",
+            ));
+        }
+
+        if self.mls_group.pending_commit().is_some() {
+            return Err(MlsError::new(
+                MlsErrorCode::InvalidState,
+                "commit_group_changes_with_signature_key_hashes refused while an unresolved pending commit exists",
+            ));
+        }
+
+        let leaf_indices = remove_indices.into_iter().map(LeafNodeIndex::new);
+        let commit_bundle = self
+            .mls_group
+            .commit_builder()
+            .consume_proposal_store(false)
+            .propose_removals(leaf_indices)
+            .propose_adds(key_packages)
+            .force_self_update(force_self_update)
+            .load_psks(provider.0.storage())
+            .map_err(|_| {
+                MlsError::new(
+                    MlsErrorCode::StorageError,
+                    "Failed to load PSKs for signature-key-hash commit",
+                )
+            })?
+            .build(
+                provider.0.rand(),
+                provider.0.crypto(),
+                &sender.keypair,
+                |_| true,
+            )
+            .map_err(|_| {
+                MlsError::new(
+                    MlsErrorCode::CryptoError,
+                    "Failed to build signature-key-hash commit",
+                )
+            })?
+            .stage_commit(provider.as_ref())
+            .map_err(|_| {
+                MlsError::new(
+                    MlsErrorCode::StorageError,
+                    "Failed to stage signature-key-hash commit",
+                )
+            })?;
+
+        let (commit_msg, welcome, group_info) = commit_bundle.into_contents();
+        let welcome_msg = welcome
+            .map(|w| MlsMessageOut::from_welcome(w, openmls::prelude::ProtocolVersion::Mls10));
+
+        let bundle = CommitBundle::try_new_typed(&commit_msg, welcome_msg.as_ref(), group_info)?;
+        Ok(CommitGroupChangesResult {
+            commit_bundle: Some(bundle),
+            removed_hashes,
+            not_found_hashes,
+        })
+    }
 }

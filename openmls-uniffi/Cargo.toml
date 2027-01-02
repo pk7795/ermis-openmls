@@ -28,3 +28,6 @@ android_logger = "0.14"
 
 [build-dependencies]
 uniffi = { version = "0.28", features = ["build"] }
+
+[dev-dependencies]
+sha2 = "0.10"

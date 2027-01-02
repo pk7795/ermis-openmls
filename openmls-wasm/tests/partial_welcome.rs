@@ -27,7 +27,9 @@ fn welcome_for_another_provider_returns_typed_no_matching_key_package() -> Resul
         .add_members(
             &alice_provider,
             &alice,
-            vec![bob.key_package(&bob_provider)],
+            vec![bob
+                .key_package(&bob_provider)
+                .map_err(|error| format!("{error:?}"))?],
         )
         .map_err(|error| format!("{error:?}"))?;
     alice_group

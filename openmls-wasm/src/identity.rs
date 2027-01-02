@@ -133,23 +133,23 @@ impl Identity {
         Ok(bundle.key_package().leaf_node().signature_key().as_slice() == self.keypair.public())
     }
 
-    /// Generate a single key package for this identity
+    /// Generate a single key package for this identity (default 30-day lifetime)
     pub fn key_package(&self, provider: &Provider) -> Result<KeyPackage, JsError> {
-        Ok(KeyPackage(
-            OpenMlsKeyPackage::builder()
-                .build(
-                    CIPHERSUITE,
-                    &provider.0,
-                    &self.keypair,
-                    self.credential_with_key.clone(),
-                )
-                .map_err(|_| JsError::new("KeyPackage generation failed"))?
-                .key_package()
-                .clone(),
-        ))
+        self.key_package_with_lifetime(provider, None)
     }
 
-    /// Generate multiple key packages for multi-device support
+    /// Generate a single key package with an optional lifetime in seconds
+    /// (defaults to 30 days / `2_592_000s` when `None`).
+    pub fn key_package_with_lifetime(
+        &self,
+        provider: &Provider,
+        lifetime_secs: Option<u64>,
+    ) -> Result<KeyPackage, JsError> {
+        self.key_package_typed_with_lifetime(provider, lifetime_secs)
+            .map_err(|error| JsError::new(&error.code_name()))
+    }
+
+    /// Generate multiple key packages for multi-device support (default 30-day lifetime)
     ///
     /// # Arguments
     /// * `provider` - The crypto provider
@@ -159,12 +159,48 @@ impl Identity {
         provider: &Provider,
         count: u32,
     ) -> Result<Vec<KeyPackage>, JsError> {
-        (0..count).map(|_| self.key_package(provider)).collect()
+        self.key_packages_with_lifetime(provider, count, None)
     }
 
-    /// Typed fallible generation for durable SDK candidate operations.
+    /// Generate multiple key packages with an optional lifetime in seconds
+    /// (defaults to 30 days / `2_592_000s` when `None`).
+    pub fn key_packages_with_lifetime(
+        &self,
+        provider: &Provider,
+        count: u32,
+        lifetime_secs: Option<u64>,
+    ) -> Result<Vec<KeyPackage>, JsError> {
+        (0..count)
+            .map(|_| self.key_package_with_lifetime(provider, lifetime_secs))
+            .collect()
+    }
+
+    /// Typed fallible generation for durable SDK candidate operations (default 30-day lifetime).
     pub fn key_package_typed(&self, provider: &Provider) -> Result<KeyPackage, MlsError> {
-        let bundle = OpenMlsKeyPackage::builder()
+        self.key_package_typed_with_lifetime(provider, None)
+    }
+
+    /// Typed fallible generation with an optional lifetime in seconds
+    /// (defaults to 30 days / `2_592_000s` when `None`).
+    pub fn key_package_typed_with_lifetime(
+        &self,
+        provider: &Provider,
+        lifetime_secs: Option<u64>,
+    ) -> Result<KeyPackage, MlsError> {
+        let builder = OpenMlsKeyPackage::builder()
+            .key_package_lifetime_secs(lifetime_secs)
+            .map_err(|error| {
+                let code = match error {
+                    openmls::key_packages::LifetimeCreationError::InvalidClock => {
+                        MlsErrorCode::InvalidClock
+                    }
+                    openmls::key_packages::LifetimeCreationError::InvalidRange => {
+                        MlsErrorCode::LifetimeRangeInvalid
+                    }
+                };
+                MlsError::new(code, "KeyPackage lifetime invalid")
+            })?;
+        let bundle = builder
             .build(
                 CIPHERSUITE,
                 &provider.0,
@@ -186,11 +222,23 @@ impl Identity {
         Ok(KeyPackage(bundle.key_package().clone()))
     }
 
-    /// The SDK bounds the batch and persists candidate/private keys before upload.
+    /// The SDK bounds the batch and persists candidate/private keys before upload
+    /// (default 30-day lifetime).
     pub fn key_packages_typed(
         &self,
         provider: &Provider,
         count: u32,
+    ) -> Result<Vec<KeyPackage>, MlsError> {
+        self.key_packages_typed_with_lifetime(provider, count, None)
+    }
+
+    /// The SDK bounds the batch and persists candidate/private keys before upload
+    /// with an optional lifetime in seconds (defaults to 30 days / `2_592_000s` when `None`).
+    pub fn key_packages_typed_with_lifetime(
+        &self,
+        provider: &Provider,
+        count: u32,
+        lifetime_secs: Option<u64>,
     ) -> Result<Vec<KeyPackage>, MlsError> {
         if count == 0 || count > 100 {
             return Err(MlsError::new(
@@ -199,7 +247,7 @@ impl Identity {
             ));
         }
         (0..count)
-            .map(|_| self.key_package_typed(provider))
+            .map(|_| self.key_package_typed_with_lifetime(provider, lifetime_secs))
             .collect()
     }
 
@@ -293,6 +341,18 @@ impl KeyPackage {
             .hash_ref(provider.0.crypto())
             .map_err(|e| JsError::new(&format!("KeyPackage hash_ref error: {e}")))?;
         Ok(hash_ref.as_slice().to_vec())
+    }
+
+    /// Return the KeyPackage leaf lifetime `not_before` Unix timestamp in seconds.
+    #[wasm_bindgen(getter)]
+    pub fn lifetime_not_before(&self) -> u64 {
+        self.0.life_time().not_before()
+    }
+
+    /// Return the KeyPackage leaf lifetime `not_after` Unix timestamp in seconds.
+    #[wasm_bindgen(getter)]
+    pub fn lifetime_not_after(&self) -> u64 {
+        self.0.life_time().not_after()
     }
 }
 

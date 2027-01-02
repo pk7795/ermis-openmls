@@ -62,6 +62,9 @@ fn checked_js_unix_seconds(milliseconds: f64) -> Option<u64> {
 /// The value is in seconds and amounts to 3 * 28 Days, i.e. about 3 months.
 const DEFAULT_KEY_PACKAGE_LIFETIME_SECONDS: u64 = 60 * 60 * 24 * 28 * 3;
 
+/// Standardized default KeyPackage lifetime for Ermis KP Health v2 (30 days = 2,592,000s).
+pub const DEFAULT_ERMIS_KEY_PACKAGE_LIFETIME_SECONDS: u64 = 60 * 60 * 24 * 30;
+
 /// This value is used as the default amount of time (in seconds) the lifetime
 /// of a `KeyPackage` is extended into the past to allow for skewed clocks. The
 /// value is in seconds and amounts to 1h.
