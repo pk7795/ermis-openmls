@@ -18,6 +18,7 @@ use openmls::{
     prelude::{LeafNodeIndex, ProcessMessageError, SenderRatchetConfiguration, ValidationError},
 };
 use openmls_traits::OpenMlsProvider;
+use sha2::{Digest, Sha256};
 use tls_codec::{Deserialize, Serialize};
 
 use crate::{
@@ -1401,6 +1402,177 @@ impl Group {
         serialize_commit_bundle(&commit_msg, welcome_msg.as_ref(), group_info)
     }
 
+    /// Create one inline commit containing removals (by user ID and/or by
+    /// `SHA-256(signature_key)`), adds, and/or a self-update.
+    ///
+    /// When `remove_signature_key_hashes` is non-empty and all requested hashes
+    /// are already absent from the ratchet tree (with no other removals, adds,
+    /// or `force_self_update`), returns `Ok(CommitGroupChangesResult { commit_bundle: None, .. })`
+    /// without mutating group state so racing peers can close obligations idempotently.
+    pub fn commit_group_changes_with_signature_key_hashes(
+        &self,
+        provider: &Provider,
+        sender: &Identity,
+        remove_user_ids: Vec<String>,
+        remove_signature_key_hashes: Vec<Vec<u8>>,
+        add_members: Vec<KeyPackage>,
+        force_self_update: bool,
+    ) -> crate::MlsResult<CommitGroupChangesResult> {
+        let mut seen_hashes: HashSet<[u8; 32]> = HashSet::new();
+        let mut unique_hashes: Vec<[u8; 32]> = Vec::new();
+        for raw_hash in remove_signature_key_hashes {
+            let hash: [u8; 32] = raw_hash
+                .try_into()
+                .map_err(|_| MlsError::SerializationError)?;
+            if seen_hashes.insert(hash) {
+                unique_hashes.push(hash);
+            }
+        }
+
+        let mut group = self.lock_group();
+        let prov_guard = provider.lock()?;
+
+        let own_leaf_index = group.own_leaf_index().u32();
+        let mut remove_indices: Vec<u32> = Vec::new();
+
+        for user_id in &remove_user_ids {
+            for member in group.members() {
+                let member_user_id =
+                    String::from_utf8_lossy(member.credential.serialized_content()).to_string();
+                if &member_user_id != user_id {
+                    continue;
+                }
+                if member.index.u32() == own_leaf_index {
+                    mls_error!("[MLS] commit_group_changes_with_signature_key_hashes: attempted to remove own leaf via user_id");
+                    return Err(MlsError::InvalidState);
+                }
+                remove_indices.push(member.index.u32());
+            }
+        }
+
+        let mut removed_hashes: Vec<Vec<u8>> = Vec::new();
+        let mut not_found_hashes: Vec<Vec<u8>> = Vec::new();
+
+        if !unique_hashes.is_empty() {
+            let member_hashes: Vec<(u32, [u8; 32])> = group
+                .members()
+                .map(|member| {
+                    let digest: [u8; 32] = Sha256::digest(&member.signature_key).into();
+                    (member.index.u32(), digest)
+                })
+                .collect();
+
+            for target_hash in &unique_hashes {
+                let mut matched_any = false;
+                for (leaf_idx, sig_hash) in &member_hashes {
+                    if sig_hash != target_hash {
+                        continue;
+                    }
+                    if *leaf_idx == own_leaf_index {
+                        mls_error!("[MLS] commit_group_changes_with_signature_key_hashes: attempted to remove own leaf via signature_key_hash");
+                        return Err(MlsError::InvalidState);
+                    }
+                    remove_indices.push(*leaf_idx);
+                    matched_any = true;
+                }
+                if matched_any {
+                    removed_hashes.push(target_hash.to_vec());
+                } else {
+                    not_found_hashes.push(target_hash.to_vec());
+                }
+            }
+        }
+
+        remove_indices.sort_unstable();
+        remove_indices.dedup();
+
+        let removed_index_set: HashSet<u32> = remove_indices.iter().copied().collect();
+        let existing_sig_keys: HashSet<Vec<u8>> = group
+            .members()
+            .filter(|member| !removed_index_set.contains(&member.index.u32()))
+            .map(|member| member.signature_key.clone())
+            .collect();
+
+        if !seen_hashes.is_empty() {
+            for kp in &add_members {
+                let add_sig_hash: [u8; 32] =
+                    Sha256::digest(kp.inner.leaf_node().signature_key().as_slice()).into();
+                if seen_hashes.contains(&add_sig_hash) {
+                    mls_error!("[MLS] commit_group_changes_with_signature_key_hashes: attempted to re-add a targeted eviction signer");
+                    return Err(MlsError::InvalidState);
+                }
+            }
+        }
+
+        let key_packages: Vec<_> = add_members
+            .iter()
+            .filter(|kp| {
+                let sig_key = kp.inner.leaf_node().signature_key().as_slice().to_vec();
+                !existing_sig_keys.contains(&sig_key)
+            })
+            .map(|kp| kp.inner.clone())
+            .collect();
+
+        if remove_indices.is_empty() && key_packages.is_empty() && !force_self_update {
+            if !unique_hashes.is_empty() {
+                mls_debug!(
+                    "[MLS] commit_group_changes_with_signature_key_hashes: all requested signature-key hashes already absent"
+                );
+                return Ok(CommitGroupChangesResult {
+                    commit_bundle: None,
+                    removed_hashes,
+                    not_found_hashes,
+                });
+            }
+            mls_debug!("[MLS] commit_group_changes_with_signature_key_hashes: no valid operation");
+            return Err(MlsError::InvalidState);
+        }
+
+        if group.pending_commit().is_some() {
+            mls_error!("[MLS] commit_group_changes_with_signature_key_hashes: unresolved pending commit exists");
+            return Err(MlsError::InvalidState);
+        }
+
+        let leaf_indices = remove_indices.into_iter().map(LeafNodeIndex::new);
+        let commit_bundle = group
+            .commit_builder()
+            .consume_proposal_store(false)
+            .propose_removals(leaf_indices)
+            .propose_adds(key_packages)
+            .force_self_update(force_self_update)
+            .load_psks(prov_guard.storage())
+            .map_err(|_| {
+                mls_error!("[MLS] commit_group_changes_with_signature_key_hashes: PSK load failed");
+                MlsError::InternalError
+            })?
+            .build(
+                prov_guard.rand(),
+                prov_guard.crypto(),
+                &sender.keypair,
+                |_| true,
+            )
+            .map_err(|_| {
+                mls_error!("[MLS] commit_group_changes_with_signature_key_hashes: commit build failed");
+                MlsError::InternalError
+            })?
+            .stage_commit(&*prov_guard)
+            .map_err(|_| {
+                mls_error!("[MLS] commit_group_changes_with_signature_key_hashes: commit staging failed");
+                MlsError::InternalError
+            })?;
+
+        let (commit_msg, welcome, group_info) = commit_bundle.into_contents();
+        let welcome_msg = welcome
+            .map(|w| MlsMessageOut::from_welcome(w, openmls::prelude::ProtocolVersion::Mls10));
+
+        let bundle = serialize_commit_bundle(&commit_msg, welcome_msg.as_ref(), group_info)?;
+        Ok(CommitGroupChangesResult {
+            commit_bundle: Some(bundle),
+            removed_hashes,
+            not_found_hashes,
+        })
+    }
+
     /// Create one inline commit that removes stale members and adds new members.
     pub fn commit_member_add_with_removals(
         &self,
@@ -1566,61 +1738,66 @@ pub fn join_external_with_policy(
         _ => return Err(MlsError::GroupInfoInvalid),
     };
     let guard = provider.lock()?;
-    let (mls_group, commit_bytes) = guard.transaction(|persistent| {
-        let policy = if allow_expired_tree_leaves {
-            openmls::prelude::LeafNodeLifetimePolicy::AllowExpired
-        } else {
-            openmls::prelude::LeafNodeLifetimePolicy::Verify
-        };
-        let mut builder = MlsGroup::external_commit_builder()
-            .lifetime_policy(policy)
-            .with_config(
-                MlsGroupJoinConfig::builder()
-                    .use_ratchet_tree_extension(true)
-                    .max_past_epochs(16)
-                    .sender_ratchet_configuration(SenderRatchetConfiguration::new(128, 2000))
-                    .build(),
-            );
-        if let Some(tree) = ratchet_tree {
-            builder = builder.with_ratchet_tree(tree.inner.clone());
-        }
-        let (group, bundle) = builder
-            .build_group(
-                persistent,
-                verified_group_info,
-                identity.credential_with_key.clone(),
-            )
-            .map_err(|error| match error {
-                openmls::prelude::ExternalCommitBuilderError::PublicGroupError(error) => {
-                    MlsError::from_creation(error)
-                }
-                openmls::prelude::ExternalCommitBuilderError::StorageError(_) => {
-                    MlsError::StorageError
-                }
-                _ => MlsError::GroupInfoInvalid,
-            })?
-            .load_psks(persistent.storage())
-            .map_err(|_| MlsError::CryptoError)?
-            .build(
-                persistent.rand(),
-                persistent.crypto(),
-                &identity.keypair,
-                |_| true,
-            )
-            .map_err(|_| MlsError::ExternalCommitError)?
-            .finalize(persistent)
-            .map_err(|_| MlsError::StorageError)?;
-        let (commit, _, _) = bundle.into_contents();
-        let bytes = commit
-            .tls_serialize_detached()
-            .map_err(|_| MlsError::SerializationError)?;
-        Ok((group, bytes))
-    })?;
+    let (mls_group, commit_bytes, is_resync, removed_own_leaf_index) =
+        guard.transaction(|persistent| {
+            let policy = if allow_expired_tree_leaves {
+                openmls::prelude::LeafNodeLifetimePolicy::AllowExpired
+            } else {
+                openmls::prelude::LeafNodeLifetimePolicy::Verify
+            };
+            let mut builder = MlsGroup::external_commit_builder()
+                .lifetime_policy(policy)
+                .with_config(
+                    MlsGroupJoinConfig::builder()
+                        .use_ratchet_tree_extension(true)
+                        .max_past_epochs(16)
+                        .sender_ratchet_configuration(SenderRatchetConfiguration::new(128, 2000))
+                        .build(),
+                );
+            if let Some(tree) = ratchet_tree {
+                builder = builder.with_ratchet_tree(tree.inner.clone());
+            }
+            let (group, bundle) = builder
+                .build_group(
+                    persistent,
+                    verified_group_info,
+                    identity.credential_with_key.clone(),
+                )
+                .map_err(|error| match error {
+                    openmls::prelude::ExternalCommitBuilderError::PublicGroupError(error) => {
+                        MlsError::from_creation(error)
+                    }
+                    openmls::prelude::ExternalCommitBuilderError::StorageError(_) => {
+                        MlsError::StorageError
+                    }
+                    _ => MlsError::GroupInfoInvalid,
+                })?
+                .load_psks(persistent.storage())
+                .map_err(|_| MlsError::CryptoError)?
+                .build(
+                    persistent.rand(),
+                    persistent.crypto(),
+                    &identity.keypair,
+                    |_| true,
+                )
+                .map_err(|_| MlsError::ExternalCommitError)?
+                .finalize(persistent)
+                .map_err(|_| MlsError::StorageError)?;
+            let is_resync = bundle.is_resync();
+            let removed_own_leaf_index = bundle.removed_own_leaf_index().map(|idx| idx.u32());
+            let (commit, _, _) = bundle.into_contents();
+            let bytes = commit
+                .tls_serialize_detached()
+                .map_err(|_| MlsError::SerializationError)?;
+            Ok((group, bytes, is_resync, removed_own_leaf_index))
+        })?;
     Ok(ExternalJoinResult {
         group: Group {
             mls_group: Arc::new(Mutex::new(mls_group)),
         },
         commit: commit_bytes,
+        is_resync,
+        removed_own_leaf_index,
     })
 }
 

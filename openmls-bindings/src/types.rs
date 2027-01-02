@@ -67,6 +67,18 @@ pub struct CommitBundle {
     pub group_info: Option<Vec<u8>>,
 }
 
+/// Result of committing group changes with optional signature-key-hash evictions.
+///
+/// When `remove_signature_key_hashes` was non-empty and every requested hash had
+/// already been removed from the ratchet tree (with no other adds/removals/self-update),
+/// `commit_bundle` is `None` and `not_found_hashes` lists the absent hashes so callers
+/// can close obligations idempotently without generating an empty commit.
+pub struct CommitGroupChangesResult {
+    pub commit_bundle: Option<CommitBundle>,
+    pub removed_hashes: Vec<Vec<u8>>,
+    pub not_found_hashes: Vec<Vec<u8>>,
+}
+
 /// A proposal message that can be sent to other group members
 pub struct ProposalMessage {
     pub bytes: Vec<u8>,
@@ -103,10 +115,12 @@ pub struct ArchivedMessage {
 /// Result of an external join (self-join with GroupInfo).
 ///
 /// Opaque because it contains the opaque `Group` type.
-/// Use `group()` and `commit_bytes()` accessors.
+/// Use `group()`, `commit_bytes()`, `is_resync()`, and `removed_own_leaf_index()` accessors.
 pub struct ExternalJoinResult {
     pub(crate) group: Group,
     pub(crate) commit: Vec<u8>,
+    pub(crate) is_resync: bool,
+    pub(crate) removed_own_leaf_index: Option<u32>,
 }
 
 impl ExternalJoinResult {
@@ -121,6 +135,17 @@ impl ExternalJoinResult {
     /// Get the commit bytes to send to the server.
     pub fn commit_bytes(&self) -> Vec<u8> {
         self.commit.clone()
+    }
+
+    /// Returns `true` if this external join replaced an existing leaf with the
+    /// same signature key (RFC 9420 §12.4.3.2 resync).
+    pub fn is_resync(&self) -> bool {
+        self.is_resync
+    }
+
+    /// Returns the removed own leaf index when `is_resync()` is `true`.
+    pub fn removed_own_leaf_index(&self) -> Option<u32> {
+        self.removed_own_leaf_index
     }
 }
 /// Immutable bytes committed atomically with the sender ratchet.

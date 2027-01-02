@@ -113,6 +113,11 @@ pub enum RatchetTreeError {
 }
 
 impl RatchetTree {
+    /// Return the verified node at `index`, if present and non-blank.
+    pub fn node(&self, index: usize) -> Option<&Node> {
+        self.0.get(index).and_then(Option::as_ref)
+    }
+
     /// Create a [`RatchetTree`] from a vector of nodes stripping all trailing blank nodes.
     ///
     /// Note: The caller must ensure to call this with a vector that is *not* empty after removing all trailing blank nodes.
@@ -798,6 +803,33 @@ mod test {
             .is_ok();
             assert_eq!(got, expected);
         }
+    }
+
+    #[openmls_test::openmls_test]
+    fn test_ratchet_tree_node_accessor() {
+        let provider = &Provider::default();
+        let (kp0, _, _) = crate::key_packages::tests::key_package(ciphersuite, provider);
+        let (kp2, _, _) = crate::key_packages::tests::key_package(ciphersuite, provider);
+        let leaf0 = LeafNode::from(kp0);
+        let leaf2 = LeafNode::from(kp2);
+        let tree = RatchetTree::try_from_nodes(
+            ciphersuite,
+            provider.crypto(),
+            vec![
+                Some(NodeIn::from(Node::leaf_node(leaf0.clone()))),
+                None,
+                Some(NodeIn::from(Node::leaf_node(leaf2.clone()))),
+            ],
+            &GroupId::random(provider.rand()),
+        );
+        let Ok(tree) = tree else {
+            panic!("valid ratchet tree must verify");
+        };
+        assert_eq!(tree.node(0), Some(&Node::leaf_node(leaf0)));
+        assert_eq!(tree.node(1), None);
+        assert_eq!(tree.node(2), Some(&Node::leaf_node(leaf2)));
+        assert_eq!(tree.node(3), None);
+        assert_eq!(tree.node(999), None);
     }
 
     #[cfg(not(debug_assertions))]

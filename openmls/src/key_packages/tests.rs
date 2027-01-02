@@ -216,3 +216,86 @@ fn last_resort_key_package() {
         .expect("An unexpected error occurred.");
     assert!(key_package.key_package().last_resort());
 }
+
+#[openmls_test::openmls_test]
+fn b09_03_direct_builder_defaults_to_30_days_and_validates_legacy_84_day_key_package() {
+    let provider = &Provider::default();
+    let (credential_with_key, signature_keys) = test_utils::new_credential(
+        provider,
+        b"b09-default-ttl",
+        ciphersuite.signature_algorithm(),
+    );
+
+    // 1. Direct KeyPackage::builder().build() without any lifetime setter defaults to 30d + 1h margin
+    let Ok(default_bundle) = KeyPackage::builder().build(
+        ciphersuite,
+        provider,
+        &signature_keys,
+        credential_with_key.clone(),
+    ) else {
+        panic!("default KeyPackage::builder().build() must succeed");
+    };
+    let default_lt = default_bundle.key_package().life_time();
+    assert_eq!(
+        default_lt.not_after() - default_lt.not_before(),
+        DEFAULT_ERMIS_KEY_PACKAGE_LIFETIME_SECONDS + 3600
+    );
+
+    // 2. Explicit custom lifetime override works
+    let custom_secs = 7 * 24 * 60 * 60;
+    let Ok(custom_builder) = KeyPackage::builder().key_package_lifetime_secs(Some(custom_secs)) else {
+        panic!("7-day KeyPackage lifetime must be valid");
+    };
+    let Ok(custom_bundle) = custom_builder.build(
+        ciphersuite,
+        provider,
+        &signature_keys,
+        credential_with_key.clone(),
+    ) else {
+        panic!("custom KeyPackage build must succeed");
+    };
+    let custom_lt = custom_bundle.key_package().life_time();
+    assert_eq!(
+        custom_lt.not_after() - custom_lt.not_before(),
+        custom_secs + 3600
+    );
+
+    // 3. Invalid ranges (0s and > 84d) fail closed
+    assert_eq!(
+        KeyPackage::builder()
+            .key_package_lifetime_secs(Some(0))
+            .err(),
+        Some(LifetimeCreationError::InvalidRange)
+    );
+    assert_eq!(
+        KeyPackage::builder()
+            .key_package_lifetime_secs(Some(90 * 24 * 60 * 60))
+            .err(),
+        Some(LifetimeCreationError::InvalidRange)
+    );
+
+    // 4. Previously generated 84-day KeyPackages continue to serialize & validate cleanly
+    let legacy_84d = 60 * 60 * 24 * 28 * 3;
+    let Ok(legacy_lt) = Lifetime::try_new(legacy_84d) else {
+        panic!("84-day legacy lifetime must remain within MAX_LEAF_NODE_LIFETIME_RANGE_SECONDS");
+    };
+    let Ok(legacy_bundle) = KeyPackage::builder()
+        .key_package_lifetime(legacy_lt)
+        .build(ciphersuite, provider, &signature_keys, credential_with_key)
+    else {
+        panic!("84-day legacy KeyPackage build must succeed");
+    };
+    let Ok(serialized) = legacy_bundle.key_package().tls_serialize_detached() else {
+        panic!("legacy KeyPackage must serialize");
+    };
+    let Ok(kp_in) = KeyPackageIn::tls_deserialize_exact(&serialized) else {
+        panic!("legacy KeyPackage must deserialize");
+    };
+    let Ok(validated) = kp_in.validate(provider.crypto(), ProtocolVersion::Mls10) else {
+        panic!("legacy 84-day KeyPackage must remain valid");
+    };
+    assert_eq!(
+        validated.life_time().not_after() - validated.life_time().not_before(),
+        legacy_84d + 3600
+    );
+}

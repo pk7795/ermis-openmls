@@ -49,6 +49,8 @@ pub struct Group {
 pub struct ExternalJoinResult {
     group: Option<Group>,
     commit: Vec<u8>,
+    is_resync: bool,
+    removed_own_leaf_index: Option<u32>,
 }
 
 #[wasm_bindgen]
@@ -63,6 +65,19 @@ impl ExternalJoinResult {
     #[wasm_bindgen(getter)]
     pub fn commit(&self) -> Vec<u8> {
         self.commit.clone()
+    }
+
+    /// Whether this external join replaced an existing leaf with the same
+    /// signature key (RFC 9420 §12.4.3.2 resync)
+    #[wasm_bindgen(getter)]
+    pub fn is_resync(&self) -> bool {
+        self.is_resync
+    }
+
+    /// The leaf index removed by an external commit resync, if any
+    #[wasm_bindgen(getter)]
+    pub fn removed_own_leaf_index(&self) -> Option<u32> {
+        self.removed_own_leaf_index
     }
 }
 
@@ -389,6 +404,8 @@ impl Group {
             .map_err(|_| {
                 MlsError::new(MlsErrorCode::StorageError, "External join storage failed")
             })?;
+        let is_resync = bundle.is_resync();
+        let removed_own_leaf_index = bundle.removed_own_leaf_index().map(|idx| idx.u32());
         let (commit, _, _) = bundle.into_contents();
         let commit = commit.tls_serialize_detached().map_err(|_| {
             MlsError::new(
@@ -399,6 +416,8 @@ impl Group {
         Ok(ExternalJoinResult {
             group: Some(Group { mls_group }),
             commit,
+            is_resync,
+            removed_own_leaf_index,
         })
     }
 }

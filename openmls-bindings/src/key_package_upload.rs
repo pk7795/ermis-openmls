@@ -105,8 +105,8 @@ impl Identity {
         Ok(Some(batch))
     }
 
-    /// Generate once or recover the immutable exact public batch. An absent
-    /// journal authorizes generation only in the original bound native instance.
+    /// Generate once or recover the immutable exact public batch (default 30-day KP lifetime).
+    /// An absent journal authorizes generation only in the original bound native instance.
     pub fn prepare_key_package_upload(
         &self,
         provider: &Provider,
@@ -114,6 +114,27 @@ impl Identity {
         scope: String,
         expected_provider_id: String,
         count: u32,
+    ) -> crate::MlsResult<Vec<Vec<u8>>> {
+        self.prepare_key_package_upload_with_lifetime(
+            provider,
+            operation_id,
+            scope,
+            expected_provider_id,
+            count,
+            None,
+        )
+    }
+
+    /// Generate once or recover the immutable exact public batch with an optional
+    /// KeyPackage lifetime in seconds (defaults to 30 days / `2_592_000s` when `None`).
+    pub fn prepare_key_package_upload_with_lifetime(
+        &self,
+        provider: &Provider,
+        operation_id: String,
+        scope: String,
+        expected_provider_id: String,
+        count: u32,
+        lifetime_secs: Option<u64>,
     ) -> crate::MlsResult<Vec<Vec<u8>>> {
         let digest = |s: &str| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit());
         if !(1..=100).contains(&count)
@@ -157,7 +178,9 @@ impl Identity {
             }
             #[cfg(test)]
             crash_at("before_generation");
-            let batch = (0..count).map(|_| self.key_package_in(native)?.to_bytes()).collect::<crate::MlsResult<Vec<_>>>()?;
+            let batch = (0..count)
+                .map(|_| self.key_package_in_with_lifetime(native, lifetime_secs)?.to_bytes())
+                .collect::<crate::MlsResult<Vec<_>>>()?;
             #[cfg(test)]
             crash_at("after_private");
             let payload = serde_json::to_vec(&batch).map_err(|_| MlsError::SerializationError)?;

@@ -72,11 +72,60 @@ impl Identity {
             .collect())
     }
 
+    pub fn key_package_with_lifetime(
+        &self,
+        provider: Arc<Provider>,
+        lifetime_secs: Option<u64>,
+    ) -> Result<Arc<KeyPackage>, MlsError> {
+        Ok(Arc::new(KeyPackage {
+            inner: self
+                .inner
+                .key_package_with_lifetime(provider.core(), lifetime_secs)
+                .map_err(MlsError::from_core)?,
+        }))
+    }
+
+    pub fn key_packages_with_lifetime(
+        &self,
+        provider: Arc<Provider>,
+        count: u32,
+        lifetime_secs: Option<u64>,
+    ) -> Result<Vec<Arc<KeyPackage>>, MlsError> {
+        Ok(self
+            .inner
+            .key_packages_with_lifetime(provider.core(), count, lifetime_secs)
+            .map_err(MlsError::from_core)?
+            .into_iter()
+            .map(|inner| Arc::new(KeyPackage { inner }))
+            .collect())
+    }
+
     pub fn prepare_key_package_upload(
         &self, provider: Arc<Provider>, operation_id: String, scope: String,
         expected_provider_id: String, count: u32,
     ) -> Result<Vec<Vec<u8>>, MlsError> {
         self.inner.prepare_key_package_upload(provider.core(), operation_id, scope, expected_provider_id, count)
+            .map_err(MlsError::from_core)
+    }
+
+    pub fn prepare_key_package_upload_with_lifetime(
+        &self,
+        provider: Arc<Provider>,
+        operation_id: String,
+        scope: String,
+        expected_provider_id: String,
+        count: u32,
+        lifetime_secs: Option<u64>,
+    ) -> Result<Vec<Vec<u8>>, MlsError> {
+        self.inner
+            .prepare_key_package_upload_with_lifetime(
+                provider.core(),
+                operation_id,
+                scope,
+                expected_provider_id,
+                count,
+                lifetime_secs,
+            )
             .map_err(MlsError::from_core)
     }
 
@@ -141,6 +190,14 @@ impl KeyPackage {
         self.inner
             .hash_ref(provider.core())
             .map_err(MlsError::from_core)
+    }
+
+    pub fn lifetime_not_before(&self) -> u64 {
+        self.inner.lifetime_not_before()
+    }
+
+    pub fn lifetime_not_after(&self) -> u64 {
+        self.inner.lifetime_not_after()
     }
 
     pub(crate) fn core(&self) -> &openmls_bindings_core::KeyPackage {

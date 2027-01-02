@@ -81,6 +81,12 @@ dictionary CommitBundle {
     bytes? group_info;
 };
 
+dictionary CommitGroupChangesResult {
+    CommitBundle? commit_bundle;
+    sequence<bytes> removed_hashes;
+    sequence<bytes> not_found_hashes;
+};
+
 dictionary ProposalMessage {
     bytes bytes;
     bytes proposal_ref;
@@ -119,6 +125,8 @@ dictionary ArchivedMessage {
 dictionary ExternalJoinResult {
     Group group;
     bytes commit;
+    boolean is_resync = false;
+    u32? removed_own_leaf_index = null;
 };
 
 dictionary ApplicationSendArtifact {
@@ -184,6 +192,10 @@ interface Identity {
     KeyPackage key_package(Provider provider);
     [Throws=MlsError]
     sequence<KeyPackage> key_packages(Provider provider, u32 count);
+    [Throws=MlsError]
+    KeyPackage key_package_with_lifetime(Provider provider, u64? lifetime_secs);
+    [Throws=MlsError]
+    sequence<KeyPackage> key_packages_with_lifetime(Provider provider, u32 count, u64? lifetime_secs);
 
     [Throws=MlsError]
     bytes to_bytes();
@@ -193,6 +205,9 @@ interface Identity {
 
     [Throws=MlsError]
     sequence<bytes> prepare_key_package_upload(Provider provider, string operation_id, string scope, string expected_provider_id, u32 count);
+
+    [Throws=MlsError]
+    sequence<bytes> prepare_key_package_upload_with_lifetime(Provider provider, string operation_id, string scope, string expected_provider_id, u32 count, u64? lifetime_secs);
 
     [Throws=MlsError]
     sequence<bytes>? recover_key_package_upload(Provider provider, string operation_id, string scope);
@@ -216,6 +231,10 @@ interface KeyPackage {
 
     [Throws=MlsError]
     bytes hash_ref(Provider provider);
+
+    u64 lifetime_not_before();
+
+    u64 lifetime_not_after();
 };
 
 interface RatchetTree {
@@ -361,6 +380,16 @@ interface Group {
         Provider provider,
         Identity sender,
         sequence<string> remove_user_ids,
+        sequence<KeyPackage> add_members,
+        boolean force_self_update
+    );
+
+    [Throws=MlsError]
+    CommitGroupChangesResult commit_group_changes_with_signature_key_hashes(
+        Provider provider,
+        Identity sender,
+        sequence<string> remove_user_ids,
+        sequence<bytes> remove_signature_key_hashes,
         sequence<KeyPackage> add_members,
         boolean force_self_update
     );

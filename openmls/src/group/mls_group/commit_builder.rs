@@ -61,6 +61,7 @@ struct ExternalCommitInfo {
     aad: Vec<u8>,
     credential: CredentialWithKey,
     wire_format_policy: WireFormatPolicy,
+    removed_own_leaf_index: Option<LeafNodeIndex>,
 }
 
 #[derive(Debug, Default)]
@@ -120,6 +121,7 @@ pub struct Complete {
     result: CreateCommitResult,
     // Only for external commits
     original_wire_format_policy: Option<WireFormatPolicy>,
+    removed_own_leaf_index: Option<LeafNodeIndex>,
 }
 
 /// The [`CommitBuilder`] is used to easily and dynamically build commit messages.
@@ -840,6 +842,21 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, LoadedPsks, G> {
             #[cfg(feature = "extensions-draft-08")]
             application_export_tree,
         );
+        let committed_removed_own_leaf_index = cur_stage
+            .external_commit_info
+            .as_ref()
+            .and_then(|info| info.removed_own_leaf_index)
+            .filter(|removed_idx| {
+                proposal_queue
+                    .filtered_by_type(crate::messages::proposals::ProposalType::Remove)
+                    .any(|qp| {
+                        matches!(
+                            qp.proposal(),
+                            Proposal::Remove(remove) if remove.removed() == *removed_idx
+                        )
+                    })
+            });
+
         let staged_commit = StagedCommit::new(
             proposal_queue,
             StagedCommitState::GroupMember(Box::new(staged_commit_state)),
@@ -856,6 +873,7 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, LoadedPsks, G> {
                 .external_commit_info
                 .as_ref()
                 .map(|info| info.wire_format_policy),
+            removed_own_leaf_index: committed_removed_own_leaf_index,
         }))
     }
 
@@ -921,6 +939,7 @@ impl CommitBuilder<'_, Complete, &mut MlsGroup> {
                 Complete {
                     result: create_commit_result,
                     original_wire_format_policy: _,
+                    removed_own_leaf_index: _,
                 },
             ..
         } = self;
@@ -950,6 +969,7 @@ impl CommitBuilder<'_, Complete, &mut MlsGroup> {
             commit: mls_message,
             welcome: create_commit_result.welcome_option,
             group_info: create_commit_result.group_info,
+            removed_own_leaf_index: None,
         })
     }
 }
@@ -962,6 +982,7 @@ pub struct CommitMessageBundle {
     commit: MlsMessageOut,
     welcome: Option<Welcome>,
     group_info: Option<GroupInfo>,
+    removed_own_leaf_index: Option<LeafNodeIndex>,
 }
 
 /// The result of a commit with an add proposal. This includes
@@ -1007,12 +1028,26 @@ impl CommitMessageBundle {
             commit,
             welcome,
             group_info,
+            removed_own_leaf_index: None,
         }
     }
 }
 
 impl CommitMessageBundle {
     // borrowed getters
+
+    /// Returns `true` if this commit bundle was produced by an external commit
+    /// resync that removed an existing leaf with the same signature key
+    /// (RFC 9420 §12.4.3.2).
+    pub fn is_resync(&self) -> bool {
+        self.removed_own_leaf_index.is_some()
+    }
+
+    /// Returns the removed own leaf index if this commit bundle was produced by
+    /// an external commit resync.
+    pub fn removed_own_leaf_index(&self) -> Option<LeafNodeIndex> {
+        self.removed_own_leaf_index
+    }
 
     /// Gets the Commit messsage. For owned version, see [`Self::into_commit`].
     pub fn commit(&self) -> &MlsMessageOut {

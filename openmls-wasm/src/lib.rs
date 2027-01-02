@@ -170,6 +170,13 @@ mod tests {
         v.as_string().unwrap_or_else(|| "Unknown error".to_string())
     }
 
+    fn kp_for_test(identity: &Identity, provider: &Provider) -> KeyPackage {
+        match identity.key_package_typed(provider) {
+            Ok(kp) => kp,
+            Err(err) => panic!("test key_package failed: {}", err.code_name()),
+        }
+    }
+
     fn create_group_alice_and_bob() -> (Provider, Identity, Group, Provider, Identity, Group) {
         let mut alice_provider = Provider::new();
         let bob_provider = Provider::new();
@@ -186,7 +193,7 @@ mod tests {
                 .map_err(js_error_to_string)
                 .unwrap();
 
-        let bob_key_pkg = bob.key_package(&bob_provider);
+        let bob_key_pkg = kp_for_test(&bob, &bob_provider);
 
         let add_result = chess_club_alice
             .add_members(&alice_provider, &alice, vec![bob_key_pkg])
@@ -232,8 +239,8 @@ mod tests {
                 &alice_provider,
                 &alice,
                 vec![
-                    bob.key_package(&bob_provider),
-                    dave.key_package(&dave_provider),
+                    kp_for_test(&bob, &bob_provider),
+                    kp_for_test(&dave, &dave_provider),
                 ],
             )
             .unwrap();
@@ -316,8 +323,8 @@ mod tests {
         let mut group = Group::create_with_cid(&alice_provider, &alice, "team:test").unwrap();
 
         // Propose add both bob and charlie
-        let bob_kp = bob.key_package(&bob_provider);
-        let charlie_kp = charlie.key_package(&charlie_provider);
+        let bob_kp = kp_for_test(&bob, &bob_provider);
+        let charlie_kp = kp_for_test(&charlie, &charlie_provider);
 
         let _prop1 = group
             .propose_add_member(&alice_provider, &alice, &bob_kp)
@@ -361,8 +368,8 @@ mod tests {
                 &alice_provider,
                 &alice,
                 vec![
-                    bob.key_package(&bob_provider),
-                    dave.key_package(&dave_provider),
+                    kp_for_test(&bob, &bob_provider),
+                    kp_for_test(&dave, &dave_provider),
                 ],
             )
             .unwrap();
@@ -383,7 +390,7 @@ mod tests {
                 &alice_provider,
                 &alice,
                 vec!["bob".to_string()],
-                vec![charlie.key_package(&charlie_provider)],
+                vec![kp_for_test(&charlie, &charlie_provider)],
                 false,
             )
             .unwrap();
@@ -419,7 +426,7 @@ mod tests {
                 &alice_provider,
                 &alice,
                 vec!["bob".to_string()],
-                vec![charlie.key_package(&charlie_provider)],
+                vec![kp_for_test(&charlie, &charlie_provider)],
             )
             .unwrap();
 
@@ -521,7 +528,7 @@ mod tests {
         // Create a provider and generate some state (identity + key package)
         let provider = Provider::new();
         let alice = Identity::new(&provider, "alice").unwrap();
-        let _kp = alice.key_package(&provider);
+        let _kp = kp_for_test(&alice, &provider);
 
         // Serialize and restore
         let bytes = provider.to_bytes().unwrap();
@@ -536,7 +543,7 @@ mod tests {
 
         // Generate a new key package from restored provider — would panic
         // if the signature key pair wasn't restored
-        let _kp2 = alice_restored.key_package(&restored);
+        let _kp2 = kp_for_test(&alice_restored, &restored);
     }
 
     #[test]

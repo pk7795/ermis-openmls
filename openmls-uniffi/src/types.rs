@@ -82,6 +82,22 @@ impl From<openmls_bindings_core::CommitBundle> for CommitBundle {
     }
 }
 
+pub struct CommitGroupChangesResult {
+    pub commit_bundle: Option<CommitBundle>,
+    pub removed_hashes: Vec<Vec<u8>>,
+    pub not_found_hashes: Vec<Vec<u8>>,
+}
+
+impl From<openmls_bindings_core::CommitGroupChangesResult> for CommitGroupChangesResult {
+    fn from(value: openmls_bindings_core::CommitGroupChangesResult) -> Self {
+        Self {
+            commit_bundle: value.commit_bundle.map(Into::into),
+            removed_hashes: value.removed_hashes,
+            not_found_hashes: value.not_found_hashes,
+        }
+    }
+}
+
 pub struct ProposalMessage {
     pub bytes: Vec<u8>,
     pub proposal_ref: Vec<u8>,
@@ -175,4 +191,6 @@ impl From<openmls_bindings_core::ProcessedMessage> for ProcessedMessage {
 pub struct ExternalJoinResult {
     pub group: Arc<Group>,
     pub commit: Vec<u8>,
+    pub is_resync: bool,
+    pub removed_own_leaf_index: Option<u32>,
 }

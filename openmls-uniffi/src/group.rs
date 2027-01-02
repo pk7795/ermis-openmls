@@ -557,6 +557,29 @@ impl Group {
             .into())
     }
 
+    pub fn commit_group_changes_with_signature_key_hashes(
+        &self,
+        provider: Arc<Provider>,
+        sender: Arc<Identity>,
+        remove_user_ids: Vec<String>,
+        remove_signature_key_hashes: Vec<Vec<u8>>,
+        add_members: Vec<Arc<KeyPackage>>,
+        force_self_update: bool,
+    ) -> Result<crate::types::CommitGroupChangesResult, MlsError> {
+        Ok(self
+            .inner
+            .commit_group_changes_with_signature_key_hashes(
+                provider.core(),
+                sender.core(),
+                remove_user_ids,
+                remove_signature_key_hashes,
+                add_members.iter().map(|value| value.clone_core()).collect(),
+                force_self_update,
+            )
+            .map_err(MlsError::from_core)?
+            .into())
+    }
+
     pub fn commit_member_add_with_removals(
         &self,
         provider: Arc<Provider>,
@@ -631,6 +654,8 @@ pub fn join_external(
     Ok(ExternalJoinResult {
         group: Arc::new(Group::from_core(result.group())),
         commit: result.commit_bytes(),
+        is_resync: result.is_resync(),
+        removed_own_leaf_index: result.removed_own_leaf_index(),
     })
 }
 
@@ -652,6 +677,8 @@ pub fn join_external_with_policy(
     Ok(ExternalJoinResult {
         group: Arc::new(Group::from_core(result.group())),
         commit: result.commit_bytes(),
+        is_resync: result.is_resync(),
+        removed_own_leaf_index: result.removed_own_leaf_index(),
     })
 }
 
